@@ -21,11 +21,15 @@ if (problems.length) {
 
 let db
 try {
-  db = openDb(join(config.dataDir, 'gateway.db'))
+  db = openDb(join(config.dataDir, 'gateway.db'), { log: (msg) => logger.warn(msg) })
 } catch (err) {
   logger.error({ dataDir: config.dataDir, err: err.message }, 'gagal membuka database; pastikan DATA_DIR bisa ditulis')
   if (err instanceof ReadonlyDataError) {
-    logger.error(`perbaiki sekali dengan: sudo chmod -R g+rwX ${config.dataDir} (lihat README bagian ARVEDEPLOY)`)
+    const m = /^\/var\/lib\/arvedeploy\/apps\/([^/]+)\//.exec(`${config.dataDir}/`)
+    const fix = m
+      ? `sudo chgrp -R arvedeploy-app-${m[1]} ${config.dataDir} && sudo chmod -R g+rwX ${config.dataDir}`
+      : `sudo chmod -R g+rwX ${config.dataDir}`
+    logger.error(`perbaiki sekali di server dengan: ${fix} (lihat README bagian ARVEDEPLOY)`)
   }
   process.exit(1)
 }

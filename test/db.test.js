@@ -65,3 +65,27 @@ test('file database dibuat dengan izin tulis grup (untuk rilis ARVEDEPLOY beriku
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('file database lama yang tidak bisa ditulis diganti salinan baru, isinya tetap', async () => {
+  const { prepareDbFile } = await import('../src/db.js')
+  const { writeFileSync: w, readFileSync: r, chmodSync } = await import('node:fs')
+  const dir = mkdtempSync(join(tmpdir(), 'wagw-'))
+  try {
+    const file = join(dir, 'gateway.db')
+    w(file, 'isi-lama')
+    w(`${file}-shm`, 'x')
+    chmodSync(file, 0o440)
+    chmodSync(dir, 0o770)
+    // Tes berjalan sebagai root yang selalu boleh menulis, jadi pemeriksaan akses tidak
+    // bisa diuji di sini; yang diuji: rilis lain yang hidup menolak, kalau tidak ada maka disalin.
+    if (process.getuid?.() === 0) return
+    assert.throws(() => prepareDbFile(file, { isUidAlive: () => true }), /masih dipakai rilis lain/)
+    const logs = []
+    prepareDbFile(file, { isUidAlive: () => false, log: (m) => logs.push(m) })
+    assert.equal(r(file, 'utf8'), 'isi-lama')
+    assert.equal(statSync(file).mode & 0o200, 0o200)
+    assert.equal(logs.length, 1)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

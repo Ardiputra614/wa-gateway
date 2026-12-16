@@ -1,6 +1,9 @@
 // Penyimpanan SQLite memakai modul bawaan Node (node:sqlite), tanpa dependensi native.
 import { DatabaseSync } from 'node:sqlite'
-import { mkdirSync, openSync, closeSync, accessSync, existsSync, constants } from 'node:fs'
+import {
+  mkdirSync, openSync, closeSync, accessSync, existsSync, constants, readdirSync, readFileSync,
+  writeFileSync, renameSync, unlinkSync, statSync,
+} from 'node:fs'
 import { dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
 
@@ -73,25 +76,70 @@ function rowToMessage(row) {
 // mengikuti mode file database.
 export class ReadonlyDataError extends Error {}
 
-export function prepareDbFile(file) {
-  mkdirSync(dirname(file), { recursive: true })
-  if (!existsSync(file)) closeSync(openSync(file, 'a', 0o660))
-  const blocked = [file, `${file}-wal`, `${file}-shm`].filter((f) => {
-    if (!existsSync(f)) return false
-    try {
-      accessSync(f, constants.R_OK | constants.W_OK)
-      return false
-    } catch {
-      return true
-    }
-  })
-  if (blocked.length) {
-    throw new ReadonlyDataError(`file tidak bisa ditulis oleh proses ini: ${blocked.join(', ')}`)
+const canAccess = (f, mode) => {
+  try {
+    accessSync(f, mode)
+    return true
+  } catch {
+    return false
   }
 }
 
-export function openDb(file) {
-  if (file !== ':memory:') prepareDbFile(file)
+// Apakah ada proses yang masih berjalan dengan UID tertentu (dibaca dari /proc).
+function uidAlive(uids) {
+  let entries
+  try {
+    entries = readdirSync('/proc')
+  } catch {
+    return false
+  }
+  for (const pid of entries) {
+    if (!/^\d+$/.test(pid) || Number(pid) === process.pid) continue
+    try {
+      const line = readFileSync(`/proc/${pid}/status`, 'utf8').split('\n').find((l) => l.startsWith('Uid:'))
+      const uid = Number(line?.split(/\s+/)[1])
+      if (uids.has(uid)) return true
+    } catch {
+      // proses sudah selesai atau tidak bisa dibaca
+    }
+  }
+  return false
+}
+
+// File database lama yang dibuat rilis lain (mode 0640) bisa dibaca tetapi tidak bisa
+// ditulis. Folder datanya bisa ditulis, jadi file disalin menjadi file baru milik proses
+// ini dengan mode 0660 lalu menggantikan yang lama. Ini hanya dilakukan kalau tidak ada
+// proses lain dengan pemilik file itu yang masih berjalan, supaya dua rilis tidak
+// menulis ke salinan berbeda.
+export function prepareDbFile(file, { log = () => {}, isUidAlive = uidAlive } = {}) {
+  const dir = dirname(file)
+  mkdirSync(dir, { recursive: true })
+  if (!existsSync(file)) closeSync(openSync(file, 'a', 0o660))
+  const files = [file, `${file}-wal`, `${file}-shm`].filter((f) => existsSync(f))
+  const blocked = files.filter((f) => !canAccess(f, constants.R_OK | constants.W_OK))
+  if (!blocked.length) return
+
+  const fail = (why) => {
+    throw new ReadonlyDataError(`file tidak bisa ditulis oleh proses ini: ${blocked.join(', ')}${why ? ` (${why})` : ''}`)
+  }
+  if (!canAccess(dir, constants.W_OK | constants.X_OK)) fail('folder data juga tidak bisa ditulis')
+  const toCopy = files.filter((f) => !f.endsWith('-shm'))
+  if (!toCopy.every((f) => canAccess(f, constants.R_OK))) fail('file juga tidak bisa dibaca')
+  const owners = new Set(blocked.map((f) => statSync(f).uid))
+  if (isUidAlive(owners)) fail('masih dipakai rilis lain yang berjalan')
+
+  for (const f of toCopy) {
+    const tmp = `${f}.repair-${process.pid}`
+    writeFileSync(tmp, readFileSync(f), { mode: 0o660 })
+    renameSync(tmp, f)
+  }
+  // -shm dibuat ulang SQLite dari -wal.
+  if (existsSync(`${file}-shm`)) unlinkSync(`${file}-shm`)
+  log(`izin file database diperbaiki: ${blocked.join(', ')}`)
+}
+
+export function openDb(file, { log } = {}) {
+  if (file !== ':memory:') prepareDbFile(file, { log })
   const db = new DatabaseSync(file)
   db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;')
   db.exec(SCHEMA)
