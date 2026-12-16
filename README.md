@@ -93,8 +93,8 @@ Sesi WhatsApp dan database ada di `/opt/wa-gateway/data`; update dengan `git pul
 ARVEDEPLOY belum punya preset "Node biasa", tetapi preset **Next.js (SSR)** menjalankan `.next/standalone/server.js` dengan Node. `npm run build` di repo ini (`scripts/build-standalone.mjs`) menyiapkan folder itu, jadi gateway bisa dipasang tanpa perubahan di ARVEDEPLOY.
 
 1. Di panel ARVEDEPLOY, buat project baru dari repo `wa-gateway`, branch `main`, preset **Next.js (SSR)**.
-2. Di Environment, isi minimal `API_KEYS`. Sebaiknya isi juga `PAIRING_PHONE=628xxx`, karena kode pairing lebih mudah dibaca di log daripada QR. Tambahkan `WEBHOOK_URL` dan `WEBHOOK_SECRET` kalau perlu.
-3. Jangan isi `DATA_DIR` dan `HOST`. `server.js` otomatis menyimpan sesi WhatsApp dan database di folder data permanen project (`$HOME/data`, terlihat di tab **File**) dan hanya mendengar di `127.0.0.1`; Nginx ARVEDEPLOY yang meneruskan domain dengan HTTPS.
+2. Di Environment, isi minimal `API_KEYS` (setiap kunci minimal 24 karakter; tanpa ini gateway langsung berhenti dan health check gagal). Sebaiknya isi juga `PAIRING_PHONE=628xxx`, karena kode pairing lebih mudah dibaca di log daripada QR. Tambahkan `WEBHOOK_URL` dan `WEBHOOK_SECRET` kalau perlu.
+3. Jangan isi `PORT`, `HOST`, dan `DATA_DIR`, dan jangan menyalin isi `.env.example` ke Environment apa adanya. `PORT` diberikan ARVEDEPLOY untuk setiap rilis; kalau diisi sendiri (misalnya `PORT=3000`), gateway mendengar di port yang salah dan health check gagal dengan `connection refused`. `server.js` otomatis menyimpan sesi WhatsApp dan database di folder data permanen project (`$HOME/data`, terlihat di tab **File**) dan hanya mendengar di `127.0.0.1`; Nginx ARVEDEPLOY yang meneruskan domain dengan HTTPS.
 4. Health check: `/health`. Versi Node mengikuti `.nvmrc` (22); kalau ingin versi lain, ubah di Pengaturan build project.
 5. Deploy, lalu buka log aplikasi di panel untuk mengambil pairing code (atau QR), dan masukkan di WhatsApp > Perangkat tertaut.
 6. Cek: `curl -H "x-api-key: <API_KEY>" https://<domain-project>/api/status`.
@@ -104,6 +104,7 @@ Catatan:
 - Sesi dan database ada di folder data project, jadi tidak hilang saat deploy ulang atau rollback, dan ikut `arvedeploy backup`.
 - Saat deploy ulang tanpa downtime, rilis baru sebentar berjalan bersama rilis lama. Rilis baru mengambil alih sesi WhatsApp, rilis lama berhenti menyambung (status `replaced`) lalu dimatikan ARVEDEPLOY. Antrean mengambil pesan secara atomik, jadi satu pesan tidak dikirim oleh dua rilis.
 - Jangan jalankan gateway dengan sesi yang sama di tempat lain (misalnya systemd di atas) bersamaan dengan versi ARVEDEPLOY.
+- Kalau health check gagal (`connection refused`), buka log deploy dan lihat baris di bawah **Application output**. Baris pertama selalu `[wa-gateway] mulai: node …, host …, port …, data …`, lalu pesan kesalahannya. Penyebab yang umum: `API_KEYS wajib diisi` atau `minimal 24 karakter` (lengkapi di Environment), port di baris pertama bukan port yang dicek ARVEDEPLOY (hapus `PORT` dari Environment), `Node … terlalu lama` (pilih Node 22 atau lebih baru di Pengaturan build), atau `gagal membuka database` (hapus `DATA_DIR` dari Environment).
 - Kalau build gagal dengan baris terakhir hanya `Node.js v2x.x.x`, pastikan commit terbaru sudah terambil. Versi awal skrip build memakai `fs.cpSync`, yang ditolak sandbox build ARVEDEPLOY karena menyalin bit setgid folder.
 
 ### Menjalankan sementara (tanpa systemd)
@@ -268,7 +269,8 @@ Struktur:
 
 ```
 src/
-  index.js      menyambungkan semua bagian dan menyalakan server
+  index.js      titik masuk: cek versi Node lalu memuat main.js
+  main.js       menyambungkan semua bagian dan menyalakan server
   config.js     membaca environment variable
   whatsapp.js   koneksi Baileys, login, kirim, event masuk dan status
   queue.js      antrean, batas kirim, coba ulang

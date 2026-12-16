@@ -41,9 +41,14 @@ for (const item of ['src', 'package.json', 'node_modules']) {
 writeFileSync(join(out, 'server.js'), `// Titik masuk untuk ARVEDEPLOY (dibuat oleh scripts/build-standalone.mjs).
 // Folder rilis ARVEDEPLOY hanya-baca, jadi data disimpan di HOME aplikasi yang permanen,
 // dan server hanya mendengar di 127.0.0.1 karena Nginx ARVEDEPLOY yang meneruskan domain.
-import { join } from 'node:path'
+// PORT diberikan ARVEDEPLOY; jangan diisi sendiri di Environment panel.
+import { join, isAbsolute } from 'node:path'
+const home = process.env.HOME || '.'
 process.env.HOST ||= '127.0.0.1'
-process.env.DATA_DIR ||= join(process.env.HOME || '.', 'data')
+const dataDir = process.env.DATA_DIR
+if (!dataDir) process.env.DATA_DIR = join(home, 'data')
+else if (!isAbsolute(dataDir)) process.env.DATA_DIR = join(home, dataDir)
+console.log('[wa-gateway] mulai: node ' + process.versions.node + ', host ' + process.env.HOST + ', port ' + (process.env.PORT || '3000') + ', data ' + process.env.DATA_DIR)
 await import('./src/index.js')
 `)
 console.log('siap: .next/standalone/server.js')
