@@ -1,0 +1,47 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { openDb } from '../src/db.js'
+
+test('antrean, ref ganda, dan urutan status', () => {
+  const db = openDb(':memory:')
+  const a = db.enqueue({ phone: '628111', type: 'text', content: { text: 'hai' }, ref: 'resi-1', now: 1000 })
+  assert.equal(a.duplicate, false)
+  const b = db.enqueue({ phone: '628111', type: 'text', content: { text: 'hai' }, ref: 'resi-1', now: 2000 })
+  assert.equal(b.duplicate, true)
+  assert.equal(b.message.id, a.message.id)
+
+  const due = db.nextDue(5000)
+  assert.equal(due.id, a.message.id)
+  db.markSending(due.id)
+  db.markSent(due.id, 'WA1', 6000)
+  assert.equal(db.countSentSince(0), 1)
+
+  assert.equal(db.updateStatusByWaId('WA1', 'read').status, 'read')
+  assert.equal(db.updateStatusByWaId('WA1', 'delivered'), null, 'status lama tidak menimpa yang baru')
+  assert.equal(db.updateStatusByWaId('tidak-ada', 'read'), null)
+  assert.ok(db.getMessage(a.message.id).readAt)
+})
+
+test('opt-out dan pembersihan log', () => {
+  const db = openDb(':memory:')
+  db.addOptOut('628222', 'keyword')
+  assert.equal(db.isOptedOut('628222'), true)
+  assert.equal(db.listOptOuts().length, 1)
+  assert.equal(db.removeOptOut('628222'), true)
+  assert.equal(db.isOptedOut('628222'), false)
+
+  const { message } = db.enqueue({ phone: '628333', type: 'text', content: { text: 'x' }, now: 1 })
+  db.markFailed(message.id, 'gagal', 1)
+  db.enqueue({ phone: '628333', type: 'text', content: { text: 'y' }, now: 1 })
+  assert.equal(db.cleanup(100), 1, 'pesan yang masih antre tidak dihapus')
+})
+
+test('pesan yang tertinggal sending dikembalikan ke antrean', () => {
+  const db = openDb(':memory:')
+  const { message } = db.enqueue({ phone: '628444', type: 'text', content: { text: 'x' } })
+  db.markSending(message.id)
+  assert.equal(db.requeueStuck(), 1)
+  assert.equal(db.getMessage(message.id).status, 'queued')
+  assert.equal(db.cancel(message.id), true)
+  assert.equal(db.getMessage(message.id).status, 'cancelled')
+})

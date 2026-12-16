@@ -1,0 +1,70 @@
+import { join } from 'node:path'
+import pino from 'pino'
+import QRCode from 'qrcode'
+import { loadConfig, validateConfig } from './config.js'
+import { openDb } from './db.js'
+import { WhatsApp } from './whatsapp.js'
+import { createQueue } from './queue.js'
+import { createWebhook } from './webhook.js'
+import { createApp } from './server.js'
+import { handleInbound } from './inbound.js'
+
+const config = loadConfig()
+const logger = pino({ level: config.logLevel })
+
+const problems = validateConfig(config)
+if (problems.length) {
+  for (const p of problems) logger.error(p)
+  process.exit(1)
+}
+
+const db = openDb(join(config.dataDir, 'gateway.db'))
+const webhook = createWebhook({ url: config.webhookUrl, secret: config.webhookSecret, logger })
+const wa = new WhatsApp({
+  sessionDir: join(config.dataDir, 'session'),
+  logger,
+  pairingPhone: config.pairingPhone,
+  checkNumber: config.checkNumber,
+})
+const queue = createQueue({ db, wa, webhook, config, logger })
+
+wa.on('qr', async (qr) => {
+  logger.info('scan QR ini di WhatsApp > Perangkat tertaut, atau buka GET /api/qr')
+  console.log(await QRCode.toString(qr, { type: 'terminal', small: true }))
+})
+wa.on('connection', (status) => webhook.emit('connection.update', { state: status.state, me: status.me }))
+wa.on('message', (msg) => handleInbound({ msg, db, wa, webhook, config, logger }).catch((err) => logger.error({ err: err.message }, 'gagal memproses pesan masuk')))
+wa.on('status', ({ waMessageId, status }) => {
+  const updated = db.updateStatusByWaId(waMessageId, status)
+  if (updated) {
+    webhook.emit('message.status', {
+      id: updated.id, ref: updated.ref, to: updated.to, status: updated.status, waMessageId: updated.waMessageId, error: updated.error,
+    })
+  }
+})
+
+const server = createApp({ config, db, wa, queue, webhook, logger })
+server.listen(config.port, config.host, () => logger.info({ port: config.port }, 'WA Gateway berjalan'))
+
+const cleanup = () => {
+  if (!config.logRetentionDays) return
+  const removed = db.cleanup(Date.now() - config.logRetentionDays * 24 * 60 * 60 * 1000)
+  if (removed) logger.info({ removed }, 'log lama dihapus')
+}
+cleanup()
+const cleanupTimer = setInterval(cleanup, 6 * 60 * 60 * 1000)
+
+await wa.start()
+queue.start()
+
+async function shutdown(signal) {
+  logger.info({ signal }, 'mematikan gateway')
+  clearInterval(cleanupTimer)
+  queue.stop()
+  server.close()
+  await wa.stop()
+  db.close()
+  process.exit(0)
+}
+process.on('SIGINT', () => shutdown('SIGINT'))
+process.on('SIGTERM', () => shutdown('SIGTERM'))
