@@ -3,7 +3,7 @@
 // .next/standalone/server.js yang dijalankan dengan Node, dan preset itulah yang
 // saat ini menjalankan aplikasi Node di ARVEDEPLOY.
 // Dipanggil oleh `npm run build`. Tidak dibutuhkan kalau gateway dijalankan langsung dengan Node.
-import { cpSync, mkdirSync, rmSync, writeFileSync, existsSync } from 'node:fs'
+import { mkdirSync, rmSync, writeFileSync, existsSync, readdirSync, statSync, readFileSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -15,12 +15,28 @@ if (!existsSync(join(root, 'node_modules', 'baileys'))) {
   process.exit(1)
 }
 
+// Salin tanpa membawa bit setuid/setgid. Folder kerja build ARVEDEPLOY memakai setgid,
+// dan sandbox build (RestrictSUIDSGID) menolak mkdir/chmod dengan bit itu, sehingga
+// fs.cpSync gagal dengan EPERM. Folder dibuat dengan mode bawaan, file ditulis dengan
+// mode asli tanpa bit khusus, dan symlink diikuti (ARVEDEPLOY menolak symlink di output).
+function copy(src, dest) {
+  const st = statSync(src)
+  if (st.isDirectory()) {
+    mkdirSync(dest, { recursive: true })
+    for (const name of readdirSync(src)) {
+      if (name === '.bin' || name === '.cache') continue
+      copy(join(src, name), join(dest, name))
+    }
+  } else if (st.isFile()) {
+    writeFileSync(dest, readFileSync(src), { mode: st.mode & 0o777 })
+  }
+}
+
 rmSync(join(root, '.next'), { recursive: true, force: true })
 mkdirSync(out, { recursive: true })
 for (const item of ['src', 'package.json', 'node_modules']) {
-  cpSync(join(root, item), join(out, item), { recursive: true, dereference: true })
+  copy(join(root, item), join(out, item))
 }
-rmSync(join(out, 'node_modules', '.bin'), { recursive: true, force: true })
 
 writeFileSync(join(out, 'server.js'), `// Titik masuk untuk ARVEDEPLOY (dibuat oleh scripts/build-standalone.mjs).
 // Folder rilis ARVEDEPLOY hanya-baca, jadi data disimpan di HOME aplikasi yang permanen,

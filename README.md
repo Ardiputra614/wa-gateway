@@ -28,17 +28,17 @@ Dependensi hanya tiga: `baileys`, `pino`, `qrcode`. HTTP server dan database mem
 
 ## Kebutuhan
 
-- Node.js 22.13 atau lebih baru (butuh `node:sqlite`). Sudah diuji di Node 22, 24, dan 26; `.nvmrc` memilih Node 24. Docker tidak wajib.
+- Node.js 22.13 atau lebih baru: Node 22, 24, 26, dan seterusnya (butuh `node:sqlite`, yang tersedia tanpa flag sejak 22.13). Sudah diuji di Node 22, 24, dan 26. `.nvmrc` memilih Node 22. Docker tidak wajib.
 - Satu nomor WhatsApp (sebaiknya WhatsApp Business) di HP yang aktif untuk menautkan perangkat.
 
 ## Menjalankan di VPS dengan Node (cara utama)
 
 Contoh untuk Ubuntu/Debian, dipasang di `/opt/wa-gateway` dan dijalankan oleh user khusus `wagateway`.
 
-1. Pasang Node 24 kalau belum ada (cek dengan `node -v`; versi 22.13 ke atas juga bisa):
+1. Pasang Node 22 kalau belum ada (cek dengan `node -v`; versi 22.13 ke atas, termasuk 24, juga bisa):
 
    ```bash
-   curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
+   curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
    sudo apt-get install -y nodejs
    ```
 
@@ -95,7 +95,7 @@ ARVEDEPLOY belum punya preset "Node biasa", tetapi preset **Next.js (SSR)** menj
 1. Di panel ARVEDEPLOY, buat project baru dari repo `wa-gateway`, branch `main`, preset **Next.js (SSR)**.
 2. Di Environment, isi minimal `API_KEYS`. Sebaiknya isi juga `PAIRING_PHONE=628xxx`, karena kode pairing lebih mudah dibaca di log daripada QR. Tambahkan `WEBHOOK_URL` dan `WEBHOOK_SECRET` kalau perlu.
 3. Jangan isi `DATA_DIR` dan `HOST`. `server.js` otomatis menyimpan sesi WhatsApp dan database di folder data permanen project (`$HOME/data`, terlihat di tab **File**) dan hanya mendengar di `127.0.0.1`; Nginx ARVEDEPLOY yang meneruskan domain dengan HTTPS.
-4. Health check: `/health`.
+4. Health check: `/health`. Versi Node mengikuti `.nvmrc` (22); kalau ingin versi lain, ubah di Pengaturan build project.
 5. Deploy, lalu buka log aplikasi di panel untuk mengambil pairing code (atau QR), dan masukkan di WhatsApp > Perangkat tertaut.
 6. Cek: `curl -H "x-api-key: <API_KEY>" https://<domain-project>/api/status`.
 
@@ -104,6 +104,7 @@ Catatan:
 - Sesi dan database ada di folder data project, jadi tidak hilang saat deploy ulang atau rollback, dan ikut `arvedeploy backup`.
 - Saat deploy ulang tanpa downtime, rilis baru sebentar berjalan bersama rilis lama. Rilis baru mengambil alih sesi WhatsApp, rilis lama berhenti menyambung (status `replaced`) lalu dimatikan ARVEDEPLOY. Antrean mengambil pesan secara atomik, jadi satu pesan tidak dikirim oleh dua rilis.
 - Jangan jalankan gateway dengan sesi yang sama di tempat lain (misalnya systemd di atas) bersamaan dengan versi ARVEDEPLOY.
+- Kalau build gagal dengan baris terakhir hanya `Node.js v2x.x.x`, pastikan commit terbaru sudah terambil. Versi awal skrip build memakai `fs.cpSync`, yang ditolak sandbox build ARVEDEPLOY karena menyalin bit setgid folder.
 
 ### Menjalankan sementara (tanpa systemd)
 
