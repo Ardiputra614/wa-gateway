@@ -24,27 +24,79 @@ Dependensi hanya tiga: `baileys`, `pino`, `qrcode`. HTTP server dan database mem
 - Opt-out: penerima membalas `STOP`/`BERHENTI` dan tidak dikirimi lagi; `MULAI` untuk berlangganan kembali. Bisa juga dikelola lewat API.
 - Webhook `message.received`, `message.status` (sent, delivered, read, failed), `connection.update`, `optout.added`, `optout.removed`, ditandatangani HMAC-SHA256 dan dicoba ulang kalau gagal.
 - Log pesan keluar dan masuk, dihapus otomatis setelah `LOG_RETENTION_DAYS`.
-- API key (bisa lebih dari satu), Dockerfile, docker-compose, tes.
+- API key (bisa lebih dari satu), contoh service systemd, Dockerfile opsional, tes.
 
 ## Kebutuhan
 
-- Node.js 22.13 atau lebih baru (butuh `node:sqlite`), atau Docker.
+- Node.js 22.13 atau lebih baru (butuh `node:sqlite`). Docker tidak wajib.
 - Satu nomor WhatsApp (sebaiknya WhatsApp Business) di HP yang aktif untuk menautkan perangkat.
 
-## Menjalankan
+## Menjalankan di VPS dengan Node (cara utama)
 
-### Dengan Node
+Contoh untuk Ubuntu/Debian, dipasang di `/opt/wa-gateway` dan dijalankan oleh user khusus `wagateway`.
+
+1. Pasang Node 22 kalau belum ada (cek dengan `node -v`):
+
+   ```bash
+   curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+   sudo apt-get install -y nodejs
+   ```
+
+2. Ambil kode dan pasang dependensi:
+
+   ```bash
+   sudo useradd --system --home-dir /opt/wa-gateway --shell /usr/sbin/nologin wagateway
+   sudo mkdir -p /opt/wa-gateway && sudo chown wagateway:wagateway /opt/wa-gateway
+   sudo -u wagateway git clone https://github.com/Ardiputra614/wa-gateway.git /opt/wa-gateway
+   cd /opt/wa-gateway
+   sudo -u wagateway npm ci --omit=dev
+   sudo -u wagateway mkdir -p data
+   ```
+
+3. Isi konfigurasi:
+
+   ```bash
+   sudo -u wagateway cp .env.example .env
+   openssl rand -hex 24          # salin hasilnya ke API_KEYS
+   sudo -u wagateway nano .env   # isi API_KEYS, dan PAIRING_PHONE kalau mau login dengan kode
+   sudo chmod 600 .env
+   ```
+
+4. Pasang service systemd supaya gateway jalan sendiri setelah server restart:
+
+   ```bash
+   sudo cp deploy/wa-gateway.service /etc/systemd/system/
+   # kalau `which node` bukan /usr/bin/node, ubah ExecStart di file itu
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now wa-gateway
+   sudo systemctl status wa-gateway
+   ```
+
+5. Tautkan nomor (lihat bagian berikut), lalu cek:
+
+   ```bash
+   curl -H "x-api-key: <API_KEY>" http://127.0.0.1:3000/api/status
+   ```
+
+Perintah sehari-hari:
 
 ```bash
-git clone https://github.com/Ardiputra614/wa-gateway.git
-cd wa-gateway
+sudo journalctl -u wa-gateway -f        # lihat log (QR juga muncul di sini)
+sudo systemctl restart wa-gateway       # start ulang setelah mengubah .env
+cd /opt/wa-gateway && sudo -u wagateway git pull && sudo -u wagateway npm ci --omit=dev && sudo systemctl restart wa-gateway   # update
+```
+
+Sesi WhatsApp dan database ada di `/opt/wa-gateway/data`; update dengan `git pull` tidak menyentuhnya. Kalau API diakses dari server lain, pasang reverse proxy (Nginx/Caddy) dengan HTTPS, atau isi `HOST=127.0.0.1` kalau hanya dipakai dari server yang sama.
+
+### Menjalankan sementara (tanpa systemd)
+
+```bash
+cp .env.example .env   # isi API_KEYS
 npm ci --omit=dev
-cp .env.example .env
-# isi API_KEYS, contoh: openssl rand -hex 24
 node --env-file=.env --disable-warning=ExperimentalWarning src/index.js
 ```
 
-### Dengan Docker
+### Opsi: Docker
 
 ```bash
 cp .env.example .env   # isi API_KEYS
@@ -52,7 +104,7 @@ docker compose up -d --build
 docker compose logs -f wa-gateway   # QR muncul di sini
 ```
 
-`docker-compose.yml` hanya membuka port di `127.0.0.1`. Pasang reverse proxy (Nginx/Caddy) dengan HTTPS kalau API diakses dari server lain.
+`docker-compose.yml` hanya membuka port di `127.0.0.1`.
 
 ### Menautkan nomor
 
@@ -62,7 +114,7 @@ docker compose logs -f wa-gateway   # QR muncul di sini
 curl -H "x-api-key: $API_KEY" http://localhost:3000/api/qr -o qr.png
 ```
 
-**Pairing code:** isi `PAIRING_PHONE=628xxxx` di `.env` lalu start ulang, atau panggil:
+**Pairing code (paling mudah di VPS):** isi `PAIRING_PHONE=628xxxx` di `.env`, jalankan `sudo systemctl restart wa-gateway`, lalu ambil kodenya dari `sudo journalctl -u wa-gateway -n 50`. Bisa juga lewat API:
 
 ```bash
 curl -X POST -H "x-api-key: $API_KEY" -H "content-type: application/json" \
@@ -208,6 +260,7 @@ src/
   db.js         SQLite (node:sqlite)
   phone.js      normalisasi nomor
 test/           tes node:test (tanpa koneksi WhatsApp sungguhan)
+deploy/         contoh service systemd
 ```
 
 ## Keamanan

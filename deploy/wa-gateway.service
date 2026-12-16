@@ -1,0 +1,30 @@
+# Service systemd untuk WA Gateway.
+# Pasang: sudo cp deploy/wa-gateway.service /etc/systemd/system/
+#         sudo systemctl daemon-reload && sudo systemctl enable --now wa-gateway
+# Sesuaikan WorkingDirectory, User, dan path node (cek dengan: which node).
+
+[Unit]
+Description=WA Gateway (Baileys)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=wagateway
+Group=wagateway
+WorkingDirectory=/opt/wa-gateway
+ExecStart=/usr/bin/node --env-file=/opt/wa-gateway/.env --disable-warning=ExperimentalWarning src/index.js
+Restart=always
+RestartSec=5
+# Beri waktu antrean dan koneksi WhatsApp ditutup dengan rapi.
+TimeoutStopSec=20
+
+# Pengamanan dasar: hanya folder data yang boleh ditulis.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/wa-gateway/data
+
+[Install]
+WantedBy=multi-user.target
