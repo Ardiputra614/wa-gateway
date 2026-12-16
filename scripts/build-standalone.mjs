@@ -48,6 +48,12 @@ process.env.HOST ||= '127.0.0.1'
 const dataDir = process.env.DATA_DIR
 if (!dataDir) process.env.DATA_DIR = join(home, 'data')
 else if (!isAbsolute(dataDir)) process.env.DATA_DIR = join(home, dataDir)
+// ARVEDEPLOY memberi port 30000-39999 lewat PORT. Port lain berarti PORT ikut diisi di
+// Environment panel dan menimpa port dari ARVEDEPLOY, sehingga health check gagal.
+const port = Number(process.env.PORT)
+if (process.env.NEXT_TELEMETRY_DISABLED === '1' && port && (port < 30000 || port > 39999)) {
+  console.error('[wa-gateway] PERINGATAN: PORT=' + port + ' bukan port dari ARVEDEPLOY. Hapus PORT dari Environment project lalu deploy ulang.')
+}
 console.log('[wa-gateway] mulai: node ' + process.versions.node + ', host ' + process.env.HOST + ', port ' + (process.env.PORT || '3000') + ', data ' + process.env.DATA_DIR)
 await import('./src/index.js')
 `)

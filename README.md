@@ -104,7 +104,12 @@ Catatan:
 - Sesi dan database ada di folder data project, jadi tidak hilang saat deploy ulang atau rollback, dan ikut `arvedeploy backup`.
 - Saat deploy ulang tanpa downtime, rilis baru sebentar berjalan bersama rilis lama. Rilis baru mengambil alih sesi WhatsApp, rilis lama berhenti menyambung (status `replaced`) lalu dimatikan ARVEDEPLOY. Antrean mengambil pesan secara atomik, jadi satu pesan tidak dikirim oleh dua rilis.
 - Jangan jalankan gateway dengan sesi yang sama di tempat lain (misalnya systemd di atas) bersamaan dengan versi ARVEDEPLOY.
-- Kalau health check gagal (`connection refused`), buka log deploy dan lihat baris di bawah **Application output**. Baris pertama selalu `[wa-gateway] mulai: node …, host …, port …, data …`, lalu pesan kesalahannya. Penyebab yang umum: `API_KEYS wajib diisi` atau `minimal 24 karakter` (lengkapi di Environment), port di baris pertama bukan port yang dicek ARVEDEPLOY (hapus `PORT` dari Environment), `Node … terlalu lama` (pilih Node 22 atau lebih baru di Pengaturan build), atau `gagal membuka database` (hapus `DATA_DIR` dari Environment).
+- Kalau health check gagal (`connection refused`), buka log deploy dan lihat baris di bawah **Application output**. Baris pertama selalu `[wa-gateway] mulai: node …, host …, port …, data …`, lalu pesan kesalahannya. Penyebab yang umum:
+  - **Port bukan 30000–39999** (ada baris `PERINGATAN: PORT=…`): `PORT` masih diisi di Environment dan menimpa port dari ARVEDEPLOY. Hapus `PORT` dari Environment, lalu deploy ulang.
+  - **`attempt to write a readonly database`** atau **`file tidak bisa ditulis oleh proses ini`**: file database dibuat oleh versi gateway lama dengan izin yang hanya bisa ditulis rilis pembuatnya. Setiap rilis ARVEDEPLOY berjalan sebagai user berbeda dalam satu grup, jadi rilis berikutnya tidak bisa menulis. Versi sekarang membuat file dengan izin tulis untuk grup. Untuk file lama, jalankan sekali di VPS: `sudo chmod -R g+rwX /var/lib/arvedeploy/apps/<id-project>/data` (path lengkapnya ada di baris `mulai` di log), lalu deploy ulang.
+  - **`API_KEYS wajib diisi`** atau **`minimal 24 karakter`**: lengkapi di Environment.
+  - **`Node … terlalu lama`**: pilih Node 22 atau lebih baru di Pengaturan build.
+  - **`gagal membuka database`** karena hal lain: hapus `DATA_DIR` dari Environment.
 - Kalau build gagal dengan baris terakhir hanya `Node.js v2x.x.x`, pastikan commit terbaru sudah terambil. Versi awal skrip build memakai `fs.cpSync`, yang ditolak sandbox build ARVEDEPLOY karena menyalin bit setgid folder.
 
 ### Menjalankan sementara (tanpa systemd)

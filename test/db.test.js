@@ -1,5 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtempSync, statSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { openDb } from '../src/db.js'
 
 test('antrean, ref ganda, dan urutan status', () => {
@@ -46,4 +49,19 @@ test('pesan yang tertinggal sending dikembalikan ke antrean', () => {
   assert.equal(db.getMessage(message.id).status, 'queued')
   assert.equal(db.cancel(message.id), true)
   assert.equal(db.getMessage(message.id).status, 'cancelled')
+})
+
+test('file database dibuat dengan izin tulis grup (untuk rilis ARVEDEPLOY berikutnya)', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wagw-'))
+  const old = process.umask(0o007)
+  try {
+    const file = join(dir, 'data', 'gateway.db')
+    const db = openDb(file)
+    db.enqueue({ phone: '628111', type: 'text', content: { text: 'hai' }, now: 1 })
+    assert.equal(statSync(file).mode & 0o777, 0o660)
+    assert.equal(statSync(`${file}-wal`).mode & 0o777, 0o660)
+  } finally {
+    process.umask(old)
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

@@ -1,6 +1,6 @@
 // Penyimpanan SQLite memakai modul bawaan Node (node:sqlite), tanpa dependensi native.
 import { DatabaseSync } from 'node:sqlite'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, openSync, closeSync, accessSync, existsSync, constants } from 'node:fs'
 import { dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
 
@@ -66,8 +66,32 @@ function rowToMessage(row) {
   }
 }
 
+// SQLite membuat file database dengan mode 0644, jadi hanya pemiliknya yang bisa menulis.
+// Di ARVEDEPLOY setiap rilis berjalan sebagai user berbeda (DynamicUser) dalam satu grup,
+// sehingga rilis berikutnya mendapat "attempt to write a readonly database". Karena itu
+// file dibuat lebih dulu dengan mode 0660 (grup boleh menulis); file -wal dan -shm
+// mengikuti mode file database.
+export class ReadonlyDataError extends Error {}
+
+export function prepareDbFile(file) {
+  mkdirSync(dirname(file), { recursive: true })
+  if (!existsSync(file)) closeSync(openSync(file, 'a', 0o660))
+  const blocked = [file, `${file}-wal`, `${file}-shm`].filter((f) => {
+    if (!existsSync(f)) return false
+    try {
+      accessSync(f, constants.R_OK | constants.W_OK)
+      return false
+    } catch {
+      return true
+    }
+  })
+  if (blocked.length) {
+    throw new ReadonlyDataError(`file tidak bisa ditulis oleh proses ini: ${blocked.join(', ')}`)
+  }
+}
+
 export function openDb(file) {
-  if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true })
+  if (file !== ':memory:') prepareDbFile(file)
   const db = new DatabaseSync(file)
   db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;')
   db.exec(SCHEMA)

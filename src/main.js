@@ -2,7 +2,7 @@ import { join } from 'node:path'
 import pino from 'pino'
 import QRCode from 'qrcode'
 import { loadConfig, validateConfig } from './config.js'
-import { openDb } from './db.js'
+import { openDb, ReadonlyDataError } from './db.js'
 import { WhatsApp } from './whatsapp.js'
 import { createQueue } from './queue.js'
 import { createWebhook } from './webhook.js'
@@ -24,6 +24,9 @@ try {
   db = openDb(join(config.dataDir, 'gateway.db'))
 } catch (err) {
   logger.error({ dataDir: config.dataDir, err: err.message }, 'gagal membuka database; pastikan DATA_DIR bisa ditulis')
+  if (err instanceof ReadonlyDataError) {
+    logger.error(`perbaiki sekali dengan: sudo chmod -R g+rwX ${config.dataDir} (lihat README bagian ARVEDEPLOY)`)
+  }
   process.exit(1)
 }
 const webhook = createWebhook({ url: config.webhookUrl, secret: config.webhookSecret, logger })
@@ -61,8 +64,12 @@ server.listen(config.port, config.host, () => {
 
 const cleanup = () => {
   if (!config.logRetentionDays) return
-  const removed = db.cleanup(Date.now() - config.logRetentionDays * 24 * 60 * 60 * 1000)
-  if (removed) logger.info({ removed }, 'log lama dihapus')
+  try {
+    const removed = db.cleanup(Date.now() - config.logRetentionDays * 24 * 60 * 60 * 1000)
+    if (removed) logger.info({ removed }, 'log lama dihapus')
+  } catch (err) {
+    logger.error({ err: err.message }, 'gagal menghapus log lama')
+  }
 }
 cleanup()
 const cleanupTimer = setInterval(cleanup, 6 * 60 * 60 * 1000)
