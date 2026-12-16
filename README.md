@@ -24,21 +24,21 @@ Dependensi hanya tiga: `baileys`, `pino`, `qrcode`. HTTP server dan database mem
 - Opt-out: penerima membalas `STOP`/`BERHENTI` dan tidak dikirimi lagi; `MULAI` untuk berlangganan kembali. Bisa juga dikelola lewat API.
 - Webhook `message.received`, `message.status` (sent, delivered, read, failed), `connection.update`, `optout.added`, `optout.removed`, ditandatangani HMAC-SHA256 dan dicoba ulang kalau gagal.
 - Log pesan keluar dan masuk, dihapus otomatis setelah `LOG_RETENTION_DAYS`.
-- API key (bisa lebih dari satu), contoh service systemd, Dockerfile opsional, tes.
+- API key (bisa lebih dari satu), contoh service systemd, bisa dipasang lewat ARVEDEPLOY, Dockerfile opsional, tes.
 
 ## Kebutuhan
 
-- Node.js 22.13 atau lebih baru (butuh `node:sqlite`). Docker tidak wajib.
+- Node.js 22.13 atau lebih baru (butuh `node:sqlite`). Sudah diuji di Node 22, 24, dan 26; `.nvmrc` memilih Node 24. Docker tidak wajib.
 - Satu nomor WhatsApp (sebaiknya WhatsApp Business) di HP yang aktif untuk menautkan perangkat.
 
 ## Menjalankan di VPS dengan Node (cara utama)
 
 Contoh untuk Ubuntu/Debian, dipasang di `/opt/wa-gateway` dan dijalankan oleh user khusus `wagateway`.
 
-1. Pasang Node 22 kalau belum ada (cek dengan `node -v`):
+1. Pasang Node 24 kalau belum ada (cek dengan `node -v`; versi 22.13 ke atas juga bisa):
 
    ```bash
-   curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
+   curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
    sudo apt-get install -y nodejs
    ```
 
@@ -87,6 +87,23 @@ cd /opt/wa-gateway && sudo -u wagateway git pull && sudo -u wagateway npm ci --o
 ```
 
 Sesi WhatsApp dan database ada di `/opt/wa-gateway/data`; update dengan `git pull` tidak menyentuhnya. Kalau API diakses dari server lain, pasang reverse proxy (Nginx/Caddy) dengan HTTPS, atau isi `HOST=127.0.0.1` kalau hanya dipakai dari server yang sama.
+
+### Memasang lewat ARVEDEPLOY
+
+ARVEDEPLOY belum punya preset "Node biasa", tetapi preset **Next.js (SSR)** menjalankan `.next/standalone/server.js` dengan Node. `npm run build` di repo ini (`scripts/build-standalone.mjs`) menyiapkan folder itu, jadi gateway bisa dipasang tanpa perubahan di ARVEDEPLOY.
+
+1. Di panel ARVEDEPLOY, buat project baru dari repo `wa-gateway`, branch `main`, preset **Next.js (SSR)**.
+2. Di Environment, isi minimal `API_KEYS`. Sebaiknya isi juga `PAIRING_PHONE=628xxx`, karena kode pairing lebih mudah dibaca di log daripada QR. Tambahkan `WEBHOOK_URL` dan `WEBHOOK_SECRET` kalau perlu.
+3. Jangan isi `DATA_DIR` dan `HOST`. `server.js` otomatis menyimpan sesi WhatsApp dan database di folder data permanen project (`$HOME/data`, terlihat di tab **File**) dan hanya mendengar di `127.0.0.1`; Nginx ARVEDEPLOY yang meneruskan domain dengan HTTPS.
+4. Health check: `/health`.
+5. Deploy, lalu buka log aplikasi di panel untuk mengambil pairing code (atau QR), dan masukkan di WhatsApp > Perangkat tertaut.
+6. Cek: `curl -H "x-api-key: <API_KEY>" https://<domain-project>/api/status`.
+
+Catatan:
+
+- Sesi dan database ada di folder data project, jadi tidak hilang saat deploy ulang atau rollback, dan ikut `arvedeploy backup`.
+- Saat deploy ulang tanpa downtime, rilis baru sebentar berjalan bersama rilis lama. Rilis baru mengambil alih sesi WhatsApp, rilis lama berhenti menyambung (status `replaced`) lalu dimatikan ARVEDEPLOY. Antrean mengambil pesan secara atomik, jadi satu pesan tidak dikirim oleh dua rilis.
+- Jangan jalankan gateway dengan sesi yang sama di tempat lain (misalnya systemd di atas) bersamaan dengan versi ARVEDEPLOY.
 
 ### Menjalankan sementara (tanpa systemd)
 
@@ -261,6 +278,7 @@ src/
   phone.js      normalisasi nomor
 test/           tes node:test (tanpa koneksi WhatsApp sungguhan)
 deploy/         contoh service systemd
+scripts/        build-standalone.mjs untuk ARVEDEPLOY (npm run build)
 ```
 
 ## Keamanan

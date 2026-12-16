@@ -110,8 +110,11 @@ function createStore(db) {
                                 ORDER BY next_attempt_at, created_at LIMIT 1`).get(now))
     },
 
-    markSending(id, now = Date.now()) {
-      stmt(`UPDATE messages SET status = 'sending', attempts = attempts + 1, updated_at = ? WHERE id = ?`).run(now, id)
+    // Mengambil pesan secara atomik: hanya satu proses yang bisa mengubah 'queued' menjadi 'sending'.
+    // Penting saat dua proses sempat berjalan bersamaan (misalnya deploy tanpa downtime).
+    claim(id, now = Date.now()) {
+      return stmt(`UPDATE messages SET status = 'sending', attempts = attempts + 1, updated_at = ? WHERE id = ? AND status = 'queued'`)
+        .run(now, id).changes > 0
     },
 
     markSent(id, waMessageId, now = Date.now()) {
@@ -155,8 +158,10 @@ function createStore(db) {
     },
 
     // Pesan yang tertinggal "sending" karena proses mati di tengah jalan dikembalikan ke antrean.
-    requeueStuck(now = Date.now()) {
-      return stmt(`UPDATE messages SET status = 'queued', next_attempt_at = ?, updated_at = ? WHERE status = 'sending'`).run(now, now).changes
+    // Hanya yang sudah lebih lama dari staleMs, supaya pesan yang sedang dikirim proses lain tidak terkirim dua kali.
+    requeueStuck(now = Date.now(), staleMs = 120000) {
+      return stmt(`UPDATE messages SET status = 'queued', next_attempt_at = ?, updated_at = ? WHERE status = 'sending' AND updated_at <= ?`)
+        .run(now, now, now - staleMs).changes
     },
 
     addOptOut(phone, source = 'api', now = Date.now()) {

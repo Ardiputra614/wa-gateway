@@ -12,6 +12,7 @@ const DAY = 24 * 60 * 60 * 1000
 export function createQueue({ db, wa, webhook, config, logger, now = () => Date.now() }) {
   const intervalMs = Math.ceil(60000 / config.ratePerMinute)
   let timer = null
+  let stuckTimer = null
   let running = false
   let pausedReason = null
   let wakeUp = null
@@ -44,7 +45,7 @@ export function createQueue({ db, wa, webhook, config, logger, now = () => Date.
       return { action: 'skipped', id: msg.id }
     }
 
-    db.markSending(msg.id, now())
+    if (!db.claim(msg.id, now())) return { action: 'idle' }
     const attempts = msg.attempts + 1
     try {
       const waMessageId = await wa.send(msg.to, msg.type, msg.content)
@@ -95,13 +96,18 @@ export function createQueue({ db, wa, webhook, config, logger, now = () => Date.
     start() {
       if (running) return
       running = true
-      const n = db.requeueStuck(now())
-      if (n) logger?.info({ count: n }, 'pesan yang tertinggal dikembalikan ke antrean')
+      const requeue = () => {
+        const n = db.requeueStuck(now())
+        if (n) logger?.info({ count: n }, 'pesan yang tertinggal dikembalikan ke antrean')
+      }
+      requeue()
+      stuckTimer = setInterval(requeue, 60000)
       loop()
     },
     stop() {
       running = false
       clearTimeout(timer)
+      clearInterval(stuckTimer)
       wakeUp?.()
     },
     // Dipanggil setelah pesan baru masuk antrean supaya tidak menunggu giliran kosong.

@@ -12,7 +12,7 @@ test('antrean, ref ganda, dan urutan status', () => {
 
   const due = db.nextDue(5000)
   assert.equal(due.id, a.message.id)
-  db.markSending(due.id)
+  db.claim(due.id)
   db.markSent(due.id, 'WA1', 6000)
   assert.equal(db.countSentSince(0), 1)
 
@@ -38,9 +38,11 @@ test('opt-out dan pembersihan log', () => {
 
 test('pesan yang tertinggal sending dikembalikan ke antrean', () => {
   const db = openDb(':memory:')
-  const { message } = db.enqueue({ phone: '628444', type: 'text', content: { text: 'x' } })
-  db.markSending(message.id)
-  assert.equal(db.requeueStuck(), 1)
+  const { message } = db.enqueue({ phone: '628444', type: 'text', content: { text: 'x' }, now: 1000 })
+  assert.equal(db.claim(message.id, 1000), true)
+  assert.equal(db.claim(message.id, 1000), false, 'pesan yang sama tidak bisa diambil dua kali')
+  assert.equal(db.requeueStuck(60_000), 0, 'pesan yang baru diambil belum dianggap tertinggal')
+  assert.equal(db.requeueStuck(200_000), 1)
   assert.equal(db.getMessage(message.id).status, 'queued')
   assert.equal(db.cancel(message.id), true)
   assert.equal(db.getMessage(message.id).status, 'cancelled')
