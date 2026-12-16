@@ -1,41 +1,76 @@
 # WA Gateway
 
-Gateway WhatsApp ringan berbasis [Baileys](https://github.com/WhiskeySockets/Baileys) (Node.js). Menautkan satu nomor WhatsApp sebagai perangkat tertaut, lalu menyediakan REST API untuk aplikasi lain (misalnya notifikasi resi dari logistik-web), antrean dengan batas kirim, webhook pesan masuk dan status, serta daftar berhenti langganan (opt-out).
+Gateway WhatsApp ringan berbasis [Baileys](https://github.com/WhiskeySockets/Baileys) untuk Node.js. Gateway ini menautkan **satu nomor WhatsApp** sebagai perangkat tertaut (seperti WhatsApp Web), lalu menyediakan REST API supaya aplikasi lain bisa mengirim pesan, misalnya notifikasi resi dari logistik-web.
 
-Dependensi hanya tiga: `baileys`, `pino`, `qrcode`. HTTP server dan database memakai modul bawaan Node (`node:http`, `node:sqlite`), jadi tidak ada build native.
+Isinya: antrean dengan batas kirim, cek nomor, opt-out (STOP/MULAI), webhook pesan masuk dan status kirim, serta lapisan API yang cocok langsung dengan logistik-web.
+
+Dependensi hanya tiga: `baileys`, `pino`, `qrcode`. Server HTTP dan database memakai modul bawaan Node (`node:http`, `node:sqlite`), jadi tidak ada build native.
+
+## Daftar isi
+
+1. [Baca dulu: risiko blokir](#baca-dulu-risiko-blokir)
+2. [Fitur dan batasan](#fitur-dan-batasan)
+3. [Kebutuhan](#kebutuhan)
+4. [Menjalankan](#menjalankan)
+   - [VPS dengan Node dan systemd (cara utama)](#vps-dengan-node-dan-systemd-cara-utama)
+   - [Lewat ARVEDEPLOY](#lewat-arvedeploy)
+   - [Sementara, tanpa systemd](#sementara-tanpa-systemd)
+   - [Docker (opsional)](#docker-opsional)
+5. [Menautkan nomor](#menautkan-nomor)
+6. [Konfigurasi](#konfigurasi)
+7. [API utama (`/api`)](#api-utama-api)
+8. [Integrasi logistik-web (`/v1`)](#integrasi-logistik-web-v1)
+9. [Webhook](#webhook)
+10. [Antrean dan batas kirim](#antrean-dan-batas-kirim)
+11. [Opt-out: STOP dan MULAI](#opt-out-stop-dan-mulai)
+12. [Contoh integrasi dari aplikasi lain](#contoh-integrasi-dari-aplikasi-lain)
+13. [Pemecahan masalah](#pemecahan-masalah)
+14. [Keamanan](#keamanan)
+15. [Pengembangan](#pengembangan)
 
 ## Baca dulu: risiko blokir
 
 - **Baileys bukan API resmi WhatsApp.** Ia memakai protokol WhatsApp Web. Memakai klien tidak resmi bertentangan dengan Ketentuan Layanan WhatsApp, dan WhatsApp bisa memblokir nomor yang dipakai kapan saja.
 - **Gateway ini tidak punya fitur mengakali deteksi** (rotasi nomor, jeda acak untuk menyamarkan pola, pemalsuan perangkat, dan sejenisnya), dan tidak akan ditambah. Yang ada adalah batas kirim, opt-out, dan cek nomor, yang mengurangi laporan spam dari penerima.
 - Nomor paling aman kalau hanya mengirim pesan yang **ditunggu penerima**: konfirmasi pesanan, resi, status kiriman, balasan chat. Pesan massal atau promosi ke orang yang tidak pernah bertransaksi tetap bisa membuat nomor diblokir, berapa pun batas kirimnya.
-- Untuk volume besar atau kebutuhan yang tidak boleh berhenti, pakai [WhatsApp Business Platform (Cloud API)](https://developers.facebook.com/docs/whatsapp/cloud-api) resmi dari Meta.
+- Untuk volume besar atau layanan yang tidak boleh berhenti, pakai [WhatsApp Business Platform (Cloud API)](https://developers.facebook.com/docs/whatsapp/cloud-api) resmi dari Meta.
 - Pakai nomor khusus untuk gateway, bukan nomor pribadi.
 
-## Fitur
+## Fitur dan batasan
 
-- Login dengan scan QR (terminal atau `GET /api/qr`) atau pairing code.
-- Sesi tersimpan di `DATA_DIR/session`; menyambung ulang sendiri saat koneksi putus.
+Fitur:
+
+- Login dengan scan QR (terminal, `GET /api/qr`, atau panel logistik-web) atau dengan pairing code.
+- Sesi tersimpan di `DATA_DIR/session` dan menyambung ulang sendiri saat koneksi putus.
 - Kirim teks, gambar, video, audio, dan dokumen (dari URL).
-- Antrean SQLite: satu pesan per giliran dengan jarak tetap sesuai `RATE_PER_MINUTE`, batas 24 jam `RATE_PER_DAY`, coba ulang dengan jeda bertambah (`MAX_ATTEMPTS`, `RETRY_BASE_SECONDS`). Pesan yang tertinggal saat proses mati dikirim ulang saat start.
-- `ref` untuk mencegah pesan dobel (misalnya nomor resi).
+- Antrean SQLite: satu pesan per giliran dengan jarak tetap (`RATE_PER_MINUTE`), batas 24 jam (`RATE_PER_DAY`), coba ulang dengan jeda bertambah. Pesan yang tertinggal saat proses mati dikirim ulang saat start.
+- `ref` / `idempotencyKey` mencegah pesan dobel.
 - Cek nomor terdaftar di WhatsApp sebelum mengirim (`CHECK_NUMBER`).
 - Antrean berhenti sendiri kalau WhatsApp sedang membatasi akun menghubungi chat baru.
-- Opt-out: penerima membalas `STOP`/`BERHENTI` dan tidak dikirimi lagi; `MULAI` untuk berlangganan kembali. Bisa juga dikelola lewat API.
-- Webhook `message.received`, `message.status` (sent, delivered, read, failed), `connection.update`, `optout.added`, `optout.removed`, ditandatangani HMAC-SHA256 dan dicoba ulang kalau gagal.
-- Log pesan keluar dan masuk, dihapus otomatis setelah `LOG_RETENTION_DAYS`.
-- API key (bisa lebih dari satu), contoh service systemd, bisa dipasang lewat ARVEDEPLOY, Dockerfile opsional, tes.
+- Opt-out: penerima membalas `STOP` dan tidak dikirimi lagi; `MULAI` untuk berlangganan kembali.
+- Webhook `message.received`, `message.status`, `connection.update`, `optout.added`, `optout.removed`, ditandatangani HMAC-SHA256.
+- Lapisan kompatibel logistik-web: `/v1/branches/{branchId}/session`, `/session/qr`, `/messages`.
+- Log pesan dihapus otomatis setelah `LOG_RETENTION_DAYS`.
+
+Batasan:
+
+- **Satu nomor per gateway.** Semua permintaan memakai nomor yang sama. Untuk beberapa nomor, jalankan beberapa gateway dengan `DATA_DIR` dan port berbeda.
+- Belum ada antarmuka web; semua lewat API, log, atau panel aplikasi yang memakainya.
+- Satu sesi hanya boleh dipakai satu proses. Dua proses dengan sesi yang sama saling memutus.
 
 ## Kebutuhan
 
-- Node.js 22.13 atau lebih baru: Node 22, 24, 26, dan seterusnya (butuh `node:sqlite`, yang tersedia tanpa flag sejak 22.13). Sudah diuji di Node 22, 24, dan 26. `.nvmrc` memilih Node 22. Docker tidak wajib.
+- Node.js 22.13 atau lebih baru (22, 24, 26, dan seterusnya), karena memakai `node:sqlite`. Sudah diuji di Node 22, 24, dan 26. `.nvmrc` memilih Node 22. Di Node yang lebih lama gateway berhenti dengan pesan `Node … terlalu lama`.
 - Satu nomor WhatsApp (sebaiknya WhatsApp Business) di HP yang aktif untuk menautkan perangkat.
+- Docker tidak wajib.
 
-## Menjalankan di VPS dengan Node (cara utama)
+## Menjalankan
+
+### VPS dengan Node dan systemd (cara utama)
 
 Contoh untuk Ubuntu/Debian, dipasang di `/opt/wa-gateway` dan dijalankan oleh user khusus `wagateway`.
 
-1. Pasang Node 22 kalau belum ada (cek dengan `node -v`; versi 22.13 ke atas, termasuk 24, juga bisa):
+1. Pasang Node 22 kalau belum ada (cek dengan `node -v`):
 
    ```bash
    curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
@@ -57,8 +92,8 @@ Contoh untuk Ubuntu/Debian, dipasang di `/opt/wa-gateway` dan dijalankan oleh us
 
    ```bash
    sudo -u wagateway cp .env.example .env
-   openssl rand -hex 24          # salin hasilnya ke API_KEYS
-   sudo -u wagateway nano .env   # isi API_KEYS, dan PAIRING_PHONE kalau mau login dengan kode
+   openssl rand -hex 32          # salin hasilnya ke API_KEYS
+   sudo -u wagateway nano .env
    sudo chmod 600 .env
    ```
 
@@ -72,47 +107,42 @@ Contoh untuk Ubuntu/Debian, dipasang di `/opt/wa-gateway` dan dijalankan oleh us
    sudo systemctl status wa-gateway
    ```
 
-5. Tautkan nomor (lihat bagian berikut), lalu cek:
+5. Tautkan nomor (lihat [Menautkan nomor](#menautkan-nomor)), lalu cek:
 
    ```bash
-   curl -H "x-api-key: <API_KEY>" http://127.0.0.1:3000/api/status
+   curl -H "Authorization: Bearer <API_KEY>" http://127.0.0.1:3000/api/status
    ```
 
 Perintah sehari-hari:
 
 ```bash
-sudo journalctl -u wa-gateway -f        # lihat log (QR juga muncul di sini)
+sudo journalctl -u wa-gateway -f        # lihat log (QR dan pairing code juga muncul di sini)
 sudo systemctl restart wa-gateway       # start ulang setelah mengubah .env
 cd /opt/wa-gateway && sudo -u wagateway git pull && sudo -u wagateway npm ci --omit=dev && sudo systemctl restart wa-gateway   # update
 ```
 
-Sesi WhatsApp dan database ada di `/opt/wa-gateway/data`; update dengan `git pull` tidak menyentuhnya. Kalau API diakses dari server lain, pasang reverse proxy (Nginx/Caddy) dengan HTTPS, atau isi `HOST=127.0.0.1` kalau hanya dipakai dari server yang sama.
+Sesi WhatsApp dan database ada di `/opt/wa-gateway/data`; `git pull` tidak menyentuhnya. Kalau API diakses dari server lain, pasang reverse proxy (Nginx/Caddy) dengan HTTPS, atau isi `HOST=127.0.0.1` kalau hanya dipakai dari server yang sama.
 
-### Memasang lewat ARVEDEPLOY
+### Lewat ARVEDEPLOY
 
-ARVEDEPLOY belum punya preset "Node biasa", tetapi preset **Next.js (SSR)** menjalankan `.next/standalone/server.js` dengan Node. `npm run build` di repo ini (`scripts/build-standalone.mjs`) menyiapkan folder itu, jadi gateway bisa dipasang tanpa perubahan di ARVEDEPLOY.
+ARVEDEPLOY belum punya preset "Node biasa", tetapi preset **Next.js (SSR)** menjalankan `.next/standalone/server.js` dengan Node. `npm run build` di repo ini (`scripts/build-standalone.mjs`) menyiapkan folder itu, jadi gateway bisa dipasang tanpa mengubah ARVEDEPLOY.
 
-1. Di panel ARVEDEPLOY, buat project baru dari repo `wa-gateway`, branch `main`, preset **Next.js (SSR)**.
-2. Di Environment, isi minimal `API_KEYS` (setiap kunci minimal 24 karakter; tanpa ini gateway langsung berhenti dan health check gagal). Sebaiknya isi juga `PAIRING_PHONE=628xxx`, karena kode pairing lebih mudah dibaca di log daripada QR. Tambahkan `WEBHOOK_URL` dan `WEBHOOK_SECRET` kalau perlu.
-3. Jangan isi `PORT`, `HOST`, dan `DATA_DIR`, dan jangan menyalin isi `.env.example` ke Environment apa adanya. `PORT` diberikan ARVEDEPLOY untuk setiap rilis; kalau diisi sendiri (misalnya `PORT=3000`), gateway mendengar di port yang salah dan health check gagal dengan `connection refused`. `server.js` otomatis menyimpan sesi WhatsApp dan database di folder data permanen project (`$HOME/data`, terlihat di tab **File**) dan hanya mendengar di `127.0.0.1`; Nginx ARVEDEPLOY yang meneruskan domain dengan HTTPS.
-4. Health check: `/health`. Versi Node mengikuti `.nvmrc` (22); kalau ingin versi lain, ubah di Pengaturan build project.
-5. Deploy, lalu buka log aplikasi di panel untuk mengambil pairing code (atau QR), dan masukkan di WhatsApp > Perangkat tertaut.
-6. Cek: `curl -H "x-api-key: <API_KEY>" https://<domain-project>/api/status`.
+1. Di panel ARVEDEPLOY, buat project dari repo `wa-gateway`, branch `main`, preset **Next.js (SSR)**.
+2. Di **Environment**, isi minimal `API_KEYS` (minimal 32 karakter kalau dipakai logistik-web). Tambahkan `WEBHOOK_URL` dan `WEBHOOK_SECRET` kalau perlu. Isi `PAIRING_PHONE=628xxx` hanya kalau ingin login dengan pairing code dari log; kosongkan kalau nomor akan ditautkan dari panel logistik-web.
+3. **Jangan isi `PORT`, `HOST`, dan `DATA_DIR`**, dan jangan menyalin isi `.env.example` ke Environment apa adanya. ARVEDEPLOY memberi port sendiri untuk setiap rilis (30000–39999); `PORT` yang diisi manual menimpa port itu dan health check gagal. `server.js` otomatis mendengar di `127.0.0.1` dan menyimpan sesi serta database di folder data permanen project (`$HOME/data`, terlihat di tab **File**).
+4. Health check: `/health`. Versi Node mengikuti `.nvmrc` (22); ubah di Pengaturan build project kalau ingin versi lain.
+5. Deploy, lalu tautkan nomor dari panel logistik-web, dari pairing code di log aplikasi, atau dari `GET /api/qr`.
+6. Cek: `curl -H "Authorization: Bearer <API_KEY>" https://<domain-gateway>/api/status`.
 
 Catatan:
 
 - Sesi dan database ada di folder data project, jadi tidak hilang saat deploy ulang atau rollback, dan ikut `arvedeploy backup`.
-- Saat deploy ulang tanpa downtime, rilis baru sebentar berjalan bersama rilis lama. Rilis baru mengambil alih sesi WhatsApp, rilis lama berhenti menyambung (status `replaced`) lalu dimatikan ARVEDEPLOY. Antrean mengambil pesan secara atomik, jadi satu pesan tidak dikirim oleh dua rilis.
+- Setiap rilis ARVEDEPLOY berjalan sebagai user sistem yang berbeda dalam satu grup project. Gateway membuat file database dengan izin tulis untuk grup, dan saat mulai memulihkan sendiri file lama yang hanya bisa ditulis rilis sebelumnya (lihat [Pemecahan masalah](#pemecahan-masalah)).
+- Saat deploy ulang tanpa downtime, rilis baru sebentar berjalan bersama rilis lama. Rilis baru mengambil alih sesi WhatsApp, rilis lama berhenti menyambung (status `replaced`) lalu dimatikan ARVEDEPLOY. Antrean mengambil pesan secara atomik, jadi satu pesan tidak dikirim dua kali.
 - Jangan jalankan gateway dengan sesi yang sama di tempat lain (misalnya systemd di atas) bersamaan dengan versi ARVEDEPLOY.
-- Kalau health check gagal (`connection refused`), buka log deploy dan lihat baris di bawah **Application output**. Baris pertama selalu `[wa-gateway] mulai: node …, host …, port …, data …`, lalu pesan kesalahannya. Penyebab yang umum:
-  - **Port bukan 30000–39999** (ada baris `PERINGATAN: PORT=…`): `PORT` masih diisi di Environment dan menimpa port dari ARVEDEPLOY. Hapus `PORT` dari Environment, lalu deploy ulang.
-  - **`attempt to write a readonly database`** atau **`file tidak bisa ditulis oleh proses ini`**: file database dibuat oleh versi gateway lama dengan izin yang hanya bisa ditulis rilis pembuatnya, sedangkan setiap rilis ARVEDEPLOY berjalan sebagai user berbeda dalam satu grup. Versi sekarang membuat file dengan izin tulis untuk grup, dan saat mulai otomatis menyalin file lama menjadi file baru yang bisa ditulis (isi antrean tetap ada), selama tidak ada rilis lain yang masih memakainya. Kalau log tetap menampilkan pesan ini, jalankan sekali di VPS perintah yang tertulis di log, misalnya `sudo chgrp -R arvedeploy-app-<id> /var/lib/arvedeploy/apps/<id>/data && sudo chmod -R g+rwX /var/lib/arvedeploy/apps/<id>/data`, lalu deploy ulang.
-  - **`API_KEYS wajib diisi`** atau **`minimal 24 karakter`**: lengkapi di Environment.
-  - **`Node … terlalu lama`**: pilih Node 22 atau lebih baru di Pengaturan build.
-  - **`gagal membuka database`** karena hal lain: hapus `DATA_DIR` dari Environment.
-- Kalau build gagal dengan baris terakhir hanya `Node.js v2x.x.x`, pastikan commit terbaru sudah terambil. Versi awal skrip build memakai `fs.cpSync`, yang ditolak sandbox build ARVEDEPLOY karena menyalin bit setgid folder.
+- Saat start, log aplikasi selalu diawali `[wa-gateway] mulai: node …, host …, port …, data …`. Baris ini membantu kalau health check gagal.
 
-### Menjalankan sementara (tanpa systemd)
+### Sementara, tanpa systemd
 
 ```bash
 cp .env.example .env   # isi API_KEYS
@@ -120,7 +150,7 @@ npm ci --omit=dev
 node --env-file=.env --disable-warning=ExperimentalWarning src/index.js
 ```
 
-### Opsi: Docker
+### Docker (opsional)
 
 ```bash
 cp .env.example .env   # isi API_KEYS
@@ -130,130 +160,309 @@ docker compose logs -f wa-gateway   # QR muncul di sini
 
 `docker-compose.yml` hanya membuka port di `127.0.0.1`.
 
-### Menautkan nomor
+## Menautkan nomor
 
-**QR:** buka WhatsApp di HP > Perangkat tertaut > Tautkan perangkat, lalu scan QR di log, atau buka:
+Pilih salah satu cara. Setelah tertaut, `GET /api/status` menunjukkan `"state": "open"`.
+
+**Dari panel logistik-web:** buka pengaturan WhatsApp, pilih **Hubungkan**, lalu scan QR yang tampil dengan WhatsApp di HP > Perangkat tertaut > Tautkan perangkat. Kosongkan `PAIRING_PHONE` untuk cara ini.
+
+**QR dari log atau API:** scan QR yang tercetak di log, atau ambil sebagai gambar:
 
 ```bash
-curl -H "x-api-key: $API_KEY" http://localhost:3000/api/qr -o qr.png
+curl -H "Authorization: Bearer $API_KEY" http://localhost:3000/api/qr -o qr.png
 ```
 
-**Pairing code (paling mudah di VPS):** isi `PAIRING_PHONE=628xxxx` di `.env`, jalankan `sudo systemctl restart wa-gateway`, lalu ambil kodenya dari `sudo journalctl -u wa-gateway -n 50`. Bisa juga lewat API:
+QR berganti setiap sekitar 20 detik; ambil lagi kalau sudah kedaluwarsa. `GET /api/qr?format=text` memberi string QR mentah (`{"qr":"..."}`). Kalau QR belum ada atau nomor sudah tertaut, jawabannya `404`.
+
+**Pairing code (paling mudah di VPS tanpa layar):** isi `PAIRING_PHONE=628xxxx`, start ulang gateway, lalu ambil kodenya dari log. Bisa juga lewat API:
 
 ```bash
-curl -X POST -H "x-api-key: $API_KEY" -H "content-type: application/json" \
+curl -X POST -H "Authorization: Bearer $API_KEY" -H "content-type: application/json" \
   -d '{"phone":"081234567890"}' http://localhost:3000/api/pairing-code
+# {"code":"ABCD1234"}
 ```
 
 Masukkan kode itu di WhatsApp > Perangkat tertaut > Tautkan dengan nomor telepon.
 
-Setelah terhubung, `GET /api/status` menunjukkan `"state": "open"`. Isi folder `DATA_DIR` setara login WhatsApp: jangan dibagikan, dan backup kalau perlu. Jangan jalankan dua proses dengan sesi yang sama.
+Isi folder `DATA_DIR` setara login WhatsApp: jangan dibagikan, dan backup kalau perlu.
 
 ## Konfigurasi
 
-Semua lewat environment variable. Lihat `.env.example` untuk daftar lengkap dan nilai bawaan.
+Semua lewat environment variable (`.env` untuk systemd/Node, Environment untuk ARVEDEPLOY). Contoh lengkap ada di `.env.example`.
 
 | Variabel | Bawaan | Keterangan |
 | --- | --- | --- |
-| `API_KEYS` | (wajib) | Satu atau lebih kunci, min. 24 karakter, dipisah koma |
-| `PORT`, `HOST` | `3000`, `0.0.0.0` | Alamat HTTP |
-| `DATA_DIR` | `./data` | Sesi WhatsApp dan `gateway.db` |
-| `WEBHOOK_URL`, `WEBHOOK_SECRET` | kosong | Tujuan webhook dan kunci tanda tangan |
-| `RATE_PER_MINUTE` | `20` | Jarak tetap antar pesan = 60 / nilai ini (detik) |
-| `RATE_PER_DAY` | `1000` | Maksimal pesan terkirim per 24 jam; `0` = tanpa batas |
-| `MAX_ATTEMPTS` | `3` | Percobaan kirim sebelum dianggap gagal |
-| `RETRY_BASE_SECONDS` | `30` | Jeda coba ulang: 30 dtk, 60 dtk, 120 dtk, ... |
-| `CHECK_NUMBER` | `true` | Cek nomor terdaftar di WhatsApp sebelum kirim |
-| `DEFAULT_COUNTRY_CODE` | `62` | Pengganti awalan `0` |
-| `OPTOUT_KEYWORDS`, `OPTIN_KEYWORDS` | `STOP,BERHENTI,UNSUBSCRIBE` / `MULAI,START` | Kata kunci dari penerima |
-| `OPTOUT_REPLY`, `OPTIN_REPLY` | teks bawaan | Balasan konfirmasi; kosongkan untuk tidak membalas |
-| `PAIRING_PHONE` | kosong | Login dengan pairing code |
-| `LOG_RETENTION_DAYS` | `30` | Umur log; `0` = simpan selamanya |
-| `LOG_LEVEL` | `info` | Level log pino |
+| `API_KEYS` | (wajib) | Satu atau lebih kunci dipisah koma. Minimal 24 karakter; logistik-web butuh minimal 32. Buat dengan `openssl rand -hex 32`. |
+| `PORT` | `3000` | Port HTTP. **Kosongkan di ARVEDEPLOY.** |
+| `HOST` | `0.0.0.0` | Alamat yang didengar; `127.0.0.1` kalau hanya diakses dari server yang sama. Di ARVEDEPLOY otomatis `127.0.0.1`. |
+| `DATA_DIR` | `./data` | Folder sesi WhatsApp dan `gateway.db`. Di ARVEDEPLOY otomatis `$HOME/data`; jalur relatif ditaruh di bawah `$HOME`. |
+| `WEBHOOK_URL` | kosong | Tujuan webhook. Kosong = webhook mati. |
+| `WEBHOOK_SECRET` | kosong | Kunci tanda tangan webhook. Wajib kalau `WEBHOOK_URL` diisi. |
+| `RATE_PER_MINUTE` | `20` | Jarak tetap antar pesan = 60 / nilai ini (detik). `20` berarti satu pesan tiap 3 detik. |
+| `RATE_PER_DAY` | `1000` | Maksimal pesan terkirim per 24 jam; `0` = tanpa batas. |
+| `MAX_ATTEMPTS` | `3` | Percobaan kirim sebelum pesan dianggap `failed`. |
+| `RETRY_BASE_SECONDS` | `30` | Jeda coba ulang: 30, 60, 120 detik, dan seterusnya. |
+| `CHECK_NUMBER` | `true` | Cek nomor terdaftar di WhatsApp sebelum kirim. `false` untuk melewati. |
+| `DEFAULT_COUNTRY_CODE` | `62` | Pengganti awalan `0` pada nomor. |
+| `MAX_MEDIA_MB` | `16` | Ukuran maksimal media yang diunduh dari URL. |
+| `OPTOUT_KEYWORDS` | `STOP,BERHENTI,UNSUBSCRIBE` | Balasan penerima untuk berhenti. |
+| `OPTIN_KEYWORDS` | `MULAI,START` | Balasan penerima untuk berlangganan kembali. |
+| `OPTOUT_REPLY`, `OPTIN_REPLY` | teks bawaan | Balasan konfirmasi; isi kosong untuk tidak membalas. |
+| `PAIRING_PHONE` | kosong | Nomor (628xxx) untuk login dengan pairing code. Kosongkan kalau menautkan dari logistik-web. |
+| `LOG_RETENTION_DAYS` | `30` | Umur log pesan keluar dan masuk; `0` = simpan selamanya. |
+| `LOG_LEVEL` | `info` | Level log: `debug`, `info`, `warn`, `error`. |
 
-## API
+Start ulang gateway setelah mengubah konfigurasi (ARVEDEPLOY: deploy ulang atau restart dari panel).
 
-Semua rute `/api/*` butuh header `x-api-key: <kunci>` atau `Authorization: Bearer <kunci>`. Nomor boleh ditulis `0812...`, `+62 812...`, atau `62812...`.
+## API utama (`/api`)
+
+Semua rute `/api/*` butuh header `Authorization: Bearer <API_KEY>` atau `x-api-key: <API_KEY>`. Jawaban berupa JSON; kesalahan berbentuk `{ "error": "pesan" }` dengan status `4xx`/`5xx`. Nomor boleh ditulis `0812...`, `+62 812...`, atau `62812...`.
 
 | Metode | Rute | Keterangan |
 | --- | --- | --- |
-| GET | `/health` | Tanpa API key. `{ ok, whatsapp }` |
+| GET | `/health` | Tanpa API key. `{ "ok": true, "whatsapp": "<state>" }` |
 | GET | `/api/status` | Status koneksi, batas WhatsApp, isi antrean |
-| GET | `/api/qr` | QR sebagai PNG; `?format=text` untuk string |
-| POST | `/api/pairing-code` | `{ "phone": "08..." }` → `{ code }` |
-| POST | `/api/logout` | Keluar dan hapus sesi |
+| GET | `/api/qr` | QR sebagai PNG; `?format=text` untuk string QR |
+| POST | `/api/pairing-code` | Minta pairing code |
+| POST | `/api/logout` | Keluar, hapus sesi, lalu siap ditautkan ulang |
 | POST | `/api/messages` | Masukkan pesan ke antrean |
-| GET | `/api/messages` | Daftar pesan; filter `status`, `to`, `limit`, `offset` |
+| GET | `/api/messages` | Daftar pesan; filter `status`, `to`, `limit` (maks. 200), `offset` |
 | GET | `/api/messages/:id` | Detail dan status satu pesan |
 | DELETE | `/api/messages/:id` | Batalkan pesan yang masih antre |
 | GET | `/api/inbound` | Pesan masuk; filter `from`, `limit`, `offset` |
 | GET | `/api/optouts` | Daftar opt-out |
-| POST | `/api/optouts` | `{ "phone": "08..." }` tambah opt-out |
-| DELETE | `/api/optouts/:phone` | Hapus dari opt-out |
+| POST | `/api/optouts` | Tambah nomor ke opt-out |
+| DELETE | `/api/optouts/:phone` | Hapus nomor dari opt-out |
 
-### Kirim pesan
-
-Isi tepat satu dari `text`, `image`, `video`, `audio`, `document`. `ref` opsional; permintaan kedua dengan `ref` yang sama mengembalikan pesan pertama (`200`, `duplicate: true`) dan tidak mengirim ulang.
+### Status
 
 ```bash
-curl -X POST http://localhost:3000/api/messages \
-  -H "x-api-key: $API_KEY" -H "content-type: application/json" \
-  -d '{"to":"081234567890","text":"Paket RL123 sudah dikirim.","ref":"resi-RL123"}'
+curl -H "Authorization: Bearer $API_KEY" http://localhost:3000/api/status
 ```
 
 ```json
-{ "to": "081234567890", "image": { "url": "https://contoh.com/foto.jpg", "caption": "Bukti terima" } }
-{ "to": "081234567890", "document": { "url": "https://contoh.com/resi.pdf", "filename": "resi.pdf", "mimetype": "application/pdf" } }
+{
+  "whatsapp": { "state": "open", "me": { "id": "6281111111111:12@s.whatsapp.net", "phone": "6281111111111", "name": "Toko" }, "hasQr": false, "pairingCode": null, "newChatCap": null, "reachoutTimelock": null },
+  "queue": { "pausedReason": null, "ratePerMinute": 20, "ratePerDay": 1000, "sentLast24h": 12, "counts": { "sent": 10, "read": 2 } }
+}
+```
+
+`whatsapp.state`: `starting`, `qr`, `pairing`, `open` (terhubung), `closed` (sedang menyambung ulang), `logged_out`, `replaced` (sesi dipakai proses lain). `queue.pausedReason`: `null`, `whatsapp_not_connected`, `whatsapp_reachout_limited`, atau `daily_limit_reached`.
+
+### Kirim pesan
+
+Isi `to` dan tepat satu dari `text`, `image`, `video`, `audio`, `document`. `ref` opsional (maks. 128 karakter): permintaan kedua dengan `ref` yang sama mengembalikan pesan pertama dengan status `200` dan `duplicate: true`, tanpa mengirim ulang.
+
+```bash
+curl -X POST http://localhost:3000/api/messages \
+  -H "Authorization: Bearer $API_KEY" -H "content-type: application/json" \
+  -d '{"to":"081234567890","text":"Paket RL123 sudah dikirim.","ref":"resi-RL123"}'
 ```
 
 Jawaban `202`:
 
 ```json
-{ "message": { "id": "8f0c...", "ref": "resi-RL123", "to": "6281234567890", "type": "text", "status": "queued", "attempts": 0, ... }, "duplicate": false }
+{
+  "message": {
+    "id": "bdfc7983-8853-47f6-aa57-2ed0e9638761", "ref": "resi-RL123", "to": "6281234567890",
+    "type": "text", "content": { "text": "Paket RL123 sudah dikirim." }, "status": "queued",
+    "attempts": 0, "error": null, "waMessageId": null,
+    "createdAt": "2026-12-16T04:49:36.188Z", "updatedAt": "2026-12-16T04:49:36.188Z",
+    "sentAt": null, "deliveredAt": null, "readAt": null
+  },
+  "duplicate": false
+}
 ```
 
-Status pesan: `queued` → `sending` → `sent` → `delivered` → `read`, atau `failed` / `cancelled`. Penerima yang sudah opt-out ditolak dengan `422`. URL media diunduh oleh gateway, jadi hanya pakai URL dari sistem Anda sendiri.
-
-### Webhook
-
-Setiap event dikirim sebagai `POST` JSON ke `WEBHOOK_URL`:
+Media (URL diunduh oleh gateway, jadi hanya pakai URL dari sistem Anda sendiri):
 
 ```json
-{ "event": "message.received", "data": { "id": "3EB0...", "from": "6281234567890", "jid": "6281234567890@s.whatsapp.net", "isGroup": false, "pushName": "Budi", "type": "text", "text": "Halo", "timestamp": "2026-12-16T03:00:00.000Z" }, "sentAt": "..." }
-{ "event": "message.status", "data": { "id": "8f0c...", "ref": "resi-RL123", "to": "6281234567890", "status": "delivered", "waMessageId": "3EB0...", "error": null }, "sentAt": "..." }
+{ "to": "081234567890", "image": { "url": "https://contoh.com/foto.jpg", "caption": "Bukti terima" } }
+{ "to": "081234567890", "video": { "url": "https://contoh.com/video.mp4", "caption": "Unboxing" } }
+{ "to": "081234567890", "audio": { "url": "https://contoh.com/pesan.ogg", "mimetype": "audio/ogg; codecs=opus" } }
+{ "to": "081234567890", "document": { "url": "https://contoh.com/resi.pdf", "filename": "resi.pdf", "mimetype": "application/pdf" } }
 ```
 
-Event lain: `connection.update` (`state`: `qr`, `pairing`, `open`, `closed`, `logged_out`, `replaced`), `optout.added`, `optout.removed`. `from` bisa `null` kalau WhatsApp hanya memberi ID privasi (`@lid`); balas memakai `jid`.
+Kesalahan yang mungkin: `400` (nomor atau isi tidak valid, teks lebih dari 4096 karakter), `401` (key salah), `422` (penerima sudah opt-out).
 
-Header: `x-wa-gateway-event`, `x-wa-gateway-timestamp`, `x-wa-gateway-signature: sha256=<hex>`, dengan tanda tangan `HMAC-SHA256(WEBHOOK_SECRET, timestamp + "." + body)`. Balas `2xx`; `5xx`, `408`, `429`, atau timeout dicoba ulang 3 kali, `4xx` lain tidak.
+Status pesan: `queued` → `sending` → `sent` → `delivered` → `read`, atau `failed` / `cancelled`. Alasan gagal ada di `error`, misalnya `not_on_whatsapp`.
+
+### Lihat dan batalkan pesan
+
+```bash
+curl -H "Authorization: Bearer $API_KEY" "http://localhost:3000/api/messages?status=failed&limit=20"
+# {"messages":[{...}, ...]}
+
+curl -H "Authorization: Bearer $API_KEY" http://localhost:3000/api/messages/bdfc7983-8853-47f6-aa57-2ed0e9638761
+# {"message":{...}}
+
+curl -X DELETE -H "Authorization: Bearer $API_KEY" http://localhost:3000/api/messages/bdfc7983-8853-47f6-aa57-2ed0e9638761
+# {"message":{..., "status":"cancelled"}}   atau 409 kalau sudah tidak di antrean
+```
+
+### Pesan masuk
+
+```bash
+curl -H "Authorization: Bearer $API_KEY" "http://localhost:3000/api/inbound?from=081234567890"
+```
+
+```json
+{ "messages": [ { "id": "3EB0...", "from": "6281234567890", "jid": "6281234567890@s.whatsapp.net", "isGroup": false, "pushName": "Budi", "type": "text", "text": "Halo", "timestamp": "2026-12-16T03:00:00.000Z" } ] }
+```
+
+### Opt-out lewat API
+
+```bash
+curl -H "Authorization: Bearer $API_KEY" http://localhost:3000/api/optouts
+# {"optouts":[{...}, ...]}
+
+curl -X POST -H "Authorization: Bearer $API_KEY" -H "content-type: application/json" \
+  -d '{"phone":"081234567890"}' http://localhost:3000/api/optouts
+# {"phone":"6281234567890","optedOut":true}
+
+curl -X DELETE -H "Authorization: Bearer $API_KEY" http://localhost:3000/api/optouts/081234567890
+# {"phone":"6281234567890","optedOut":false}   atau 404 kalau nomor tidak ada di daftar
+```
+
+### Logout
+
+```bash
+curl -X POST -H "Authorization: Bearer $API_KEY" http://localhost:3000/api/logout
+# {"ok":true}
+```
+
+Perangkat tertaut diputus dan sesi dihapus. Gateway langsung menyiapkan QR baru untuk menautkan nomor lagi.
+
+## Integrasi logistik-web (`/v1`)
+
+logistik-web (RED Logistik) memanggil gateway dengan kontrak "WhatsApp gateway API v1" (`docs/decisions/WA-01-gateway-api.md` di repo logistik-web). wa-gateway menjawab kontrak itu langsung, berdampingan dengan `/api`, jadi tidak ada yang perlu diubah di logistik-web.
+
+### Pengaturan di logistik-web
+
+Isi di `.env` logistik-web (atau Environment server tempat logistik-web berjalan), lalu start ulang logistik-web:
+
+```dotenv
+WHATSAPP_GATEWAY_URL="https://wa.domain-anda.com"
+WHATSAPP_GATEWAY_API_KEY="<salah satu isi API_KEYS di gateway>"
+```
+
+- URL adalah alamat gateway **tanpa** `/api` atau `/v1`, harus `https` di production, tanpa user, password, `?`, atau `#`.
+- Key minimal 32 karakter tanpa spasi, dan sama dengan salah satu kunci di `API_KEYS` gateway.
+- Pakai **mode WhatsApp Perusahaan** (satu nomor untuk semua cabang, bawaan logistik-web). wa-gateway hanya memegang satu nomor; di mode per-cabang semua cabang akan terlihat memakai nomor yang sama.
+- Kosongkan `PAIRING_PHONE` di gateway supaya QR tampil di panel logistik-web.
+- Opsional: `WHATSAPP_DAILY_LIMIT` di logistik-web (bawaan 200 per 24 jam) membatasi dari sisi logistik-web; `RATE_PER_MINUTE` dan `RATE_PER_DAY` di gateway tetap berlaku. Isi `RATE_PER_MINUTE=6` di gateway kalau ingin jarak 10 detik antar pesan seperti yang diasumsikan logistik-web.
+
+### Rute
+
+Semua rute memakai `Authorization: Bearer <API_KEY>`, menjawab JSON dengan `Cache-Control: private, no-store`. `branchId` adalah bilangan bulat 1–2147483647 tanpa nol di depan (mode Perusahaan memakai `2147483647`); nilai lain dijawab `400`. Tanpa key yang benar dijawab `401`.
+
+| Metode | Rute | Perilaku |
+| --- | --- | --- |
+| GET | `/v1/branches/{branchId}/session` | Status sesi |
+| POST | `/v1/branches/{branchId}/session` | Memulai percobaan koneksi kalau belum ada, langsung menjawab status (tidak menunggu scan) |
+| DELETE | `/v1/branches/{branchId}/session` | Logout dan hapus sesi; gateway lalu diam (status `disconnected`) sampai ada POST. Kalau sudah terputus tetap `200`. |
+| GET | `/v1/branches/{branchId}/session/qr` | QR sebagai data URL PNG; `409` kalau belum ada, sudah kedaluwarsa, atau sudah terhubung |
+| POST | `/v1/branches/{branchId}/messages` | Antrekan satu pesan teks; `202` kalau masuk antrean, `409` kalau WhatsApp belum terhubung |
+
+Jawaban sesi (tepat tiga kolom):
+
+```json
+{ "branchId": 2147483647, "status": "connected", "phoneNumber": "+6281111111111" }
+```
+
+`status`: `disconnected` (sudah logout atau sesi dipakai proses lain), `connecting` (sedang menyambung atau menunggu pairing code), `qr` (QR siap di-scan), `connected`. `phoneNumber` hanya terisi saat `connected`.
+
+Jawaban QR:
+
+```json
+{ "branchId": 2147483647, "qrDataUrl": "data:image/png;base64,iVBORw0KGgo...", "expiresAt": "2026-12-16T04:51:00.000Z" }
+```
+
+`expiresAt` sedikit lebih awal dari masa berlaku QR sebenarnya (QR pertama sekitar 60 detik, berikutnya sekitar 20 detik).
+
+Kirim pesan:
+
+```bash
+curl -X POST https://wa.domain-anda.com/v1/branches/2147483647/messages \
+  -H "Authorization: Bearer $API_KEY" -H "content-type: application/json" \
+  -d '{"to":"+6281234567890","text":"Paket AWB123 sudah diterima.","idempotencyKey":"lms-wa-outbox-42"}'
+# 202 {"id":"5a1c...","status":"queued","duplicate":false}
+```
+
+`idempotencyKey` disimpan sebagai `ref`, jadi permintaan ulang dengan kunci yang sama dijawab `202` dengan pesan yang sama dan tidak dikirim dua kali. Pesan ini juga terlihat di `GET /api/messages` dan memicu webhook `message.status`. Penerima yang sudah opt-out dijawab `422`.
+
+Catatan perilaku:
+
+- Semua `branchId` memakai nomor yang sama. `GET .../7/session` dan `GET .../2147483647/session` menunjukkan sesi yang sama.
+- Setelah `DELETE`, gateway tidak menyambung sendiri sampai ada `POST .../session` (tombol Hubungkan di logistik-web). Kalau proses gateway di-restart, gateway mulai lagi seperti biasa dan menampilkan QR baru.
+
+Kontrak ini dicek di `test/lms.test.js` dengan meniru panggilan klien logistik-web (`src/features/whatsapp/server/gateway.ts`) dan skema jawabannya (`contracts.ts`).
+
+## Webhook
+
+Kalau `WEBHOOK_URL` diisi, setiap event dikirim sebagai `POST` JSON:
+
+```json
+{ "event": "message.received", "data": { "id": "3EB0...", "from": "6281234567890", "jid": "6281234567890@s.whatsapp.net", "isGroup": false, "pushName": "Budi", "type": "text", "text": "Halo", "timestamp": "2026-12-16T03:00:00.000Z" }, "sentAt": "2026-12-16T03:00:00.500Z" }
+{ "event": "message.status", "data": { "id": "8f0c...", "ref": "resi-RL123", "to": "6281234567890", "status": "delivered", "waMessageId": "3EB0...", "error": null }, "sentAt": "..." }
+{ "event": "connection.update", "data": { "state": "open", "me": { "phone": "6281111111111" } }, "sentAt": "..." }
+{ "event": "optout.added", "data": { "phone": "6281234567890", "source": "keyword" }, "sentAt": "..." }
+```
+
+Event lain: `optout.removed`. `source` bernilai `keyword` (penerima membalas) atau `api`. `from` bisa `null` kalau WhatsApp hanya memberi ID privasi (`@lid`); balas memakai `jid`.
+
+Header yang dikirim:
+
+- `x-wa-gateway-event`: nama event
+- `x-wa-gateway-timestamp`: waktu kirim (milidetik)
+- `x-wa-gateway-signature`: `sha256=<hex>`, yaitu `HMAC-SHA256(WEBHOOK_SECRET, timestamp + "." + body)`
+
+Balas dengan `2xx`. `5xx`, `408`, `429`, atau timeout dicoba ulang 3 kali (2, 10, 30 detik); `4xx` lain tidak dicoba ulang.
 
 Verifikasi di Node:
 
 ```js
 import { createHmac, timingSafeEqual } from 'node:crypto'
-const expected = 'sha256=' + createHmac('sha256', SECRET).update(`${req.headers['x-wa-gateway-timestamp']}.${rawBody}`).digest('hex')
-const valid = timingSafeEqual(Buffer.from(expected), Buffer.from(req.headers['x-wa-gateway-signature'] || ''))
+const ts = req.headers['x-wa-gateway-timestamp']
+const expected = 'sha256=' + createHmac('sha256', process.env.WA_WEBHOOK_SECRET).update(`${ts}.${rawBody}`).digest('hex')
+const given = String(req.headers['x-wa-gateway-signature'] || '')
+const valid = given.length === expected.length && timingSafeEqual(Buffer.from(expected), Buffer.from(given))
+const fresh = Math.abs(Date.now() - Number(ts)) < 5 * 60 * 1000
 ```
 
 Verifikasi di PHP/Laravel:
 
 ```php
-$expected = 'sha256=' . hash_hmac('sha256', $request->header('x-wa-gateway-timestamp') . '.' . $request->getContent(), env('WA_WEBHOOK_SECRET'));
+$ts = $request->header('x-wa-gateway-timestamp');
+$expected = 'sha256=' . hash_hmac('sha256', $ts . '.' . $request->getContent(), env('WA_WEBHOOK_SECRET'));
 $valid = hash_equals($expected, (string) $request->header('x-wa-gateway-signature'));
+$fresh = abs(now()->getTimestampMs() - (int) $ts) < 5 * 60 * 1000;
 ```
 
-Tolak juga timestamp yang terlalu lama (misalnya lebih dari 5 menit) supaya permintaan lama tidak bisa diputar ulang.
+Pakai body mentah (bukan JSON yang sudah di-parse ulang) saat menghitung tanda tangan, dan tolak timestamp yang terlalu lama supaya permintaan lama tidak bisa diputar ulang.
 
-## Cara kerja batas kirim
+## Antrean dan batas kirim
 
 - Antrean mengirim satu pesan, lalu menunggu `60 / RATE_PER_MINUTE` detik sebelum pesan berikutnya. Jaraknya tetap dan tidak diacak.
 - Kalau sudah `RATE_PER_DAY` pesan terkirim dalam 24 jam terakhir, antrean menunggu sampai kuota terbuka lagi. Pesan tidak hilang.
-- Saat WhatsApp terputus atau sedang membatasi akun, antrean berhenti dan lanjut sendiri setelahnya. Alasannya terlihat di `queue.pausedReason` pada `GET /api/status`.
-- Nomor yang tidak terdaftar di WhatsApp langsung `failed` tanpa dicoba ulang.
+- Saat WhatsApp terputus atau sedang membatasi akun, antrean berhenti dan lanjut sendiri setelahnya. Alasannya ada di `queue.pausedReason` pada `GET /api/status`.
+- Kegagalan sementara dicoba ulang sampai `MAX_ATTEMPTS` dengan jeda `RETRY_BASE_SECONDS` yang berlipat. Nomor yang tidak terdaftar di WhatsApp langsung `failed` tanpa dicoba ulang.
+- Pesan yang sedang `sending` saat proses mati dikembalikan ke antrean setelah 2 menit.
 
-## Contoh integrasi notifikasi resi
+## Opt-out: STOP dan MULAI
 
-Dari aplikasi lain (misalnya logistik-web), kirim satu permintaan saat status kiriman berubah, dengan `ref` unik per kejadian:
+- Penerima yang membalas salah satu `OPTOUT_KEYWORDS` (bawaan `STOP`, `BERHENTI`, `UNSUBSCRIBE`; tidak peka huruf besar/kecil) masuk daftar opt-out dan menerima `OPTOUT_REPLY`.
+- Membalas `OPTIN_KEYWORDS` (bawaan `MULAI`, `START`) menghapusnya dari daftar dan mengirim `OPTIN_REPLY`.
+- Hanya berlaku untuk chat pribadi, bukan grup, dan hanya kalau seluruh isi pesan adalah kata kunci itu.
+- Pesan baru ke nomor opt-out ditolak `422`; pesan yang sudah di antrean ditandai `failed`.
+- Kelola juga lewat `GET/POST/DELETE /api/optouts`. Setiap perubahan memicu webhook `optout.added` / `optout.removed`.
+- Sebutkan di pesan pertama ke penerima bahwa mereka bisa membalas STOP.
+
+## Contoh integrasi dari aplikasi lain
+
+**logistik-web:** cukup isi `WHATSAPP_GATEWAY_URL` dan `WHATSAPP_GATEWAY_API_KEY` seperti di [Integrasi logistik-web](#integrasi-logistik-web-v1).
+
+**curl / aplikasi apa pun:** kirim satu permintaan saat status kiriman berubah, dengan `ref` unik per kejadian:
 
 ```bash
 curl -X POST https://wa.domain-anda.com/api/messages \
@@ -261,7 +470,59 @@ curl -X POST https://wa.domain-anda.com/api/messages \
   -d '{"to":"081234567890","text":"Halo Budi, paket RL123 sedang diantar kurir.","ref":"RL123-diantar"}'
 ```
 
-Simpan `message.id` yang dikembalikan, lalu perbarui status dari webhook `message.status`. Sebutkan di pesan pertama bahwa penerima bisa membalas STOP.
+**Node.js:**
+
+```js
+const res = await fetch(`${process.env.WA_GATEWAY_URL}/api/messages`, {
+  method: 'POST',
+  headers: { Authorization: `Bearer ${process.env.WA_GATEWAY_KEY}`, 'content-type': 'application/json' },
+  body: JSON.stringify({ to: '081234567890', text: 'Paket RL123 sudah tiba.', ref: 'RL123-tiba' }),
+})
+const { message } = await res.json() // simpan message.id
+```
+
+**PHP/Laravel:**
+
+```php
+$res = Http::withToken(env('WA_GATEWAY_KEY'))->post(env('WA_GATEWAY_URL') . '/api/messages', [
+    'to' => '081234567890',
+    'text' => 'Paket RL123 sudah tiba.',
+    'ref' => 'RL123-tiba',
+]);
+$messageId = $res->json('message.id');
+```
+
+Simpan `message.id`, lalu perbarui status dari webhook `message.status` atau dari `GET /api/messages/:id`.
+
+## Pemecahan masalah
+
+| Gejala | Penyebab dan solusi |
+| --- | --- |
+| Build ARVEDEPLOY gagal, baris terakhir hanya `Node.js v2x.x.x` | Commit lama memakai `fs.cpSync`, yang ditolak sandbox build ARVEDEPLOY. Pastikan commit terbaru sudah terambil, lalu deploy ulang. |
+| Health check ARVEDEPLOY gagal: `connection refused` | Buka log deploy, lihat baris di bawah **Application output**. Penyebabnya ada di baris-baris berikut. |
+| `PERINGATAN: PORT=… bukan port dari ARVEDEPLOY`, atau port di baris `mulai` bukan 30000–39999 | `PORT` diisi di Environment dan menimpa port dari ARVEDEPLOY. Hapus `PORT` (juga `HOST`, `DATA_DIR`) dari Environment, lalu deploy ulang. |
+| `attempt to write a readonly database` atau `file tidak bisa ditulis oleh proses ini` | File database dibuat versi lama dengan izin yang hanya bisa ditulis rilis pembuatnya. Versi sekarang memulihkannya sendiri saat start (log: `izin file database diperbaiki`), kecuali rilis lama masih berjalan (`masih dipakai rilis lain yang berjalan`). Kalau tetap muncul, jalankan sekali di VPS perintah yang tertulis di log, misalnya `sudo chgrp -R arvedeploy-app-<id> /var/lib/arvedeploy/apps/<id>/data && sudo chmod -R g+rwX /var/lib/arvedeploy/apps/<id>/data`, lalu deploy ulang. |
+| `API_KEYS wajib diisi` atau `minimal 24 karakter` | Isi `API_KEYS` (logistik-web butuh minimal 32 karakter). |
+| `WEBHOOK_SECRET wajib diisi` | `WEBHOOK_URL` diisi tanpa `WEBHOOK_SECRET`. Isi keduanya atau kosongkan keduanya. |
+| `Node … terlalu lama` | Pakai Node 22.13 atau lebih baru (ARVEDEPLOY: Pengaturan build). |
+| `gagal membuka database` (selain izin) | `DATA_DIR` menunjuk ke folder yang tidak bisa ditulis. Di ARVEDEPLOY hapus `DATA_DIR`. |
+| `server HTTP gagal dibuka` | Port sudah dipakai proses lain, atau `HOST` salah. |
+| logistik-web: server WhatsApp tidak dapat dihubungi, atau `404` | Cek `WHATSAPP_GATEWAY_URL` (tanpa `/api` atau `/v1`, `https`), key sama dengan salah satu `API_KEYS`, gateway versi terbaru sudah di-deploy, gateway bisa diakses dari server logistik-web, lalu start ulang logistik-web. |
+| logistik-web: QR belum tersedia (`409`) | Gateway sedang menyambung atau QR sudah kedaluwarsa. Tunggu beberapa detik lalu muat ulang. Pastikan `PAIRING_PHONE` kosong. |
+| `/api/status` menunjukkan `replaced` | Sesi yang sama dibuka proses lain (misalnya gateway kedua, atau rilis baru). Matikan salah satunya; gateway yang `replaced` berhenti menyambung. |
+| `logged_out` | Perangkat diputus dari HP atau lewat logout. Tautkan ulang nomor. |
+| Pesan `failed` dengan `not_on_whatsapp` | Nomor tujuan tidak terdaftar di WhatsApp. |
+| Antrean tidak jalan, `pausedReason: daily_limit_reached` | Batas `RATE_PER_DAY` tercapai. Pesan dikirim saat kuota terbuka lagi. |
+
+## Keamanan
+
+- **Jangan bagikan API key** ke orang atau aplikasi yang tidak perlu, dan jangan taruh di kode frontend atau repo. Simpan di `.env` (izin `600`) atau Environment panel.
+- **Ganti API key** kalau bocor, atau secara berkala, tanpa downtime: tambahkan kunci baru ke `API_KEYS` (`lama,baru`), start ulang gateway, pindahkan semua aplikasi (termasuk logistik-web) ke kunci baru, lalu hapus kunci lama dan start ulang lagi.
+- Pakai kunci berbeda untuk setiap aplikasi supaya satu kunci bisa dicabut tanpa mengganggu yang lain.
+- Buka gateway ke internet hanya lewat HTTPS (reverse proxy atau ARVEDEPLOY).
+- Folder `DATA_DIR` berisi sesi login WhatsApp dan log pesan; jaga hak aksesnya dan jangan dibagikan.
+- `WEBHOOK_SECRET` juga rahasia; verifikasi tanda tangan di penerima webhook.
+- `POST /api/logout` atau `DELETE /v1/branches/{id}/session` memutus perangkat tertaut dan menghapus sesi.
 
 ## Pengembangan
 
@@ -281,17 +542,11 @@ src/
   queue.js      antrean, batas kirim, coba ulang
   inbound.js    pesan masuk dan kata kunci opt-out
   webhook.js    pengiriman webhook bertanda tangan
-  server.js     REST API
-  db.js         SQLite (node:sqlite)
+  server.js     REST API /api
+  lms.js        lapisan kompatibel logistik-web /v1
+  db.js         SQLite (node:sqlite) dan izin file database
   phone.js      normalisasi nomor
 test/           tes node:test (tanpa koneksi WhatsApp sungguhan)
 deploy/         contoh service systemd
 scripts/        build-standalone.mjs untuk ARVEDEPLOY (npm run build)
 ```
-
-## Keamanan
-
-- Gunakan API key panjang dan acak; ganti kalau bocor (bisa beberapa kunci sekaligus selama rotasi).
-- Jangan buka port langsung ke internet tanpa HTTPS.
-- Folder `data/` berisi sesi login WhatsApp dan log pesan; jaga hak aksesnya.
-- `POST /api/logout` memutus perangkat tertaut dan menghapus sesi.

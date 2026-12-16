@@ -72,6 +72,10 @@ export class WhatsApp extends EventEmitter {
     this.capping = null
     this.timelock = null
     this.stopped = false
+    this.held = false
+    this.starting = null
+    this.qrAt = null
+    this.qrCount = 0
     this.reconnectDelay = 2000
   }
 
@@ -101,6 +105,9 @@ export class WhatsApp extends EventEmitter {
   }
 
   async start() {
+    // Setelah disconnect() gateway diam sampai connect() dipanggil lagi, termasuk
+    // percobaan sambung ulang yang sudah terjadwal.
+    if (this.held) return
     this.stopped = false
     const { state, saveCreds } = await useMultiFileAuthState(this.sessionDir)
     let version
@@ -118,6 +125,7 @@ export class WhatsApp extends EventEmitter {
     })
     this.sock = sock
     this.pairingRequested = false
+    this.qrCount = 0
 
     sock.ev.on('creds.update', saveCreds)
 
@@ -133,12 +141,15 @@ export class WhatsApp extends EventEmitter {
           }
         } else {
           this.qr = qr
+          this.qrAt = Date.now()
+          this.qrCount += 1
           this.setState('qr')
           this.emit('qr', qr)
         }
       }
       if (connection === 'open') {
         this.qr = null
+        this.qrAt = null
         this.pairingCode = null
         this.reconnectDelay = 2000
         this.me = sock.user ? { id: sock.user.id, phone: jidToPhone(sock.user.id), name: sock.user.name || null } : null
@@ -248,6 +259,50 @@ export class WhatsApp extends EventEmitter {
   async logout() {
     if (!this.sock) throw new Error('WhatsApp belum terhubung')
     await this.sock.logout()
+  }
+
+  // Masa berlaku QR yang sedang tampil. Baileys memberi QR pertama sekitar 60 detik dan
+  // QR berikutnya sekitar 20 detik; nilai di sini sedikit lebih pendek supaya aman.
+  qrExpiresAt() {
+    if (!this.qr || !this.qrAt) return null
+    return this.qrAt + (this.qrCount <= 1 ? 55000 : 18000)
+  }
+
+  // Memastikan ada percobaan koneksi tanpa menunggu scan. Aman dipanggil berulang.
+  connect() {
+    this.held = false
+    if (this.sock || this.starting) return
+    this.setState('starting')
+    this.starting = this.start()
+      .catch((err) => {
+        this.logger.error({ err: err.message }, 'gagal memulai koneksi WhatsApp')
+        this.setState('closed')
+      })
+      .finally(() => { this.starting = null })
+  }
+
+  // Keluar dan menghapus sesi tersimpan, lalu diam sampai connect() dipanggil.
+  // Kalau sudah tidak terhubung, cukup menghapus sesi (tidak gagal).
+  async disconnect() {
+    this.held = true
+    this.stopped = true
+    if (this.starting) await this.starting
+    const sock = this.sock
+    if (sock && this.state === 'open') {
+      try {
+        await sock.logout()
+      } catch (err) {
+        this.logger.warn({ err: err.message }, 'logout ke server WhatsApp gagal; sesi lokal tetap dihapus')
+      }
+    }
+    try { sock?.end(undefined) } catch { /* sudah tertutup */ }
+    this.sock = null
+    this.qr = null
+    this.qrAt = null
+    this.pairingCode = null
+    this.me = null
+    await rm(this.sessionDir, { recursive: true, force: true })
+    this.setState('logged_out')
   }
 
   async stop() {

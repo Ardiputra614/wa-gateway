@@ -3,6 +3,7 @@ import { createServer } from 'node:http'
 import { timingSafeEqual, createHash } from 'node:crypto'
 import QRCode from 'qrcode'
 import { normalizePhone } from './phone.js'
+import { matchLms, handleLms } from './lms.js'
 
 const MEDIA_TYPES = ['image', 'video', 'audio', 'document']
 const MAX_BODY = 1024 * 1024
@@ -44,8 +45,8 @@ function readBody(req) {
   })
 }
 
-function send(res, status, data) {
-  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8' })
+function send(res, status, data, headers = {}) {
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', ...headers })
   res.end(JSON.stringify(data))
 }
 
@@ -93,10 +94,20 @@ export function createApp({ config, db, wa, queue, webhook, logger }) {
       return send(res, 200, { ok: true, whatsapp: wa.status().state })
     }
 
-    if (!path.startsWith('/api/')) throw new HttpError(404, 'tidak ditemukan')
+    const lms = matchLms(path)
+    if (!lms && !path.startsWith('/api/')) throw new HttpError(404, 'tidak ditemukan')
 
     const auth = req.headers.authorization?.replace(/^Bearer\s+/i, '') || req.headers['x-api-key']
     if (!checkApiKey(auth, config.apiKeys)) throw new HttpError(401, 'API key tidak valid')
+
+    if (lms) {
+      const [status, data] = await handleLms({
+        match: lms, method, wa, db, queue, config,
+        readBody: () => readBody(req),
+        fail: (code, message) => { throw new HttpError(code, message) },
+      })
+      return send(res, status, data, { 'cache-control': 'private, no-store' })
+    }
 
     if (method === 'GET' && path === '/api/status') {
       return send(res, 200, { whatsapp: wa.status(), queue: queue.state() })

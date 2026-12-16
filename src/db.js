@@ -167,6 +167,11 @@ function createStore(db) {
       return rowToMessage(stmt('SELECT * FROM messages WHERE id = ?').get(id))
     },
 
+    getMessageByRef(ref) {
+      const row = stmt('SELECT * FROM messages WHERE ref = ?').get(ref)
+      return row ? rowToMessage(row) : null
+    },
+
     listMessages({ status, phone, limit = 50, offset = 0 } = {}) {
       const where = []
       const args = []
