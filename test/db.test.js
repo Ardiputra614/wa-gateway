@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, statSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { openDb } from '../src/db.js'
 
 test('antrean, ref ganda, dan urutan status', () => {
@@ -85,6 +86,27 @@ test('file database lama yang tidak bisa ditulis diganti salinan baru, isinya te
     assert.equal(r(file, 'utf8'), 'isi-lama')
     assert.equal(statSync(file).mode & 0o200, 0o200)
     assert.equal(logs.length, 1)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('database lama mendapat kolom app tanpa kehilangan pesan', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'wagw-'))
+  try {
+    const file = join(dir, 'gateway.db')
+    const first = openDb(file)
+    const { message } = first.enqueue({ phone: '628111', type: 'text', content: { text: 'lama' }, ref: 'r1' })
+    first.close()
+    const raw = new DatabaseSync(file)
+    raw.exec('ALTER TABLE messages DROP COLUMN app')
+    raw.close()
+    const db = openDb(file)
+    assert.equal(db.getMessage(message.id).ref, 'r1')
+    assert.equal(db.getMessage(message.id, 'toko'), null)
+    assert.equal(db.enqueue({ phone: '628111', type: 'text', content: { text: 'baru' }, ref: 'r1', app: 'toko' }).duplicate, false)
+    db.close()
+    openDb(file).close()
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

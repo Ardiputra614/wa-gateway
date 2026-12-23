@@ -35,8 +35,14 @@ export function matchLms(path) {
   return BRANCH.exec(path)
 }
 
+// Hak yang dibutuhkan. Membaca status sesi cukup dengan kunci yang benar.
+export function lmsScope(match, method) {
+  if (match[2] === 'messages') return 'send'
+  return match[2] === 'session' && method === 'GET' ? null : 'session'
+}
+
 // Menjawab satu permintaan /v1/... Melempar error dengan .status untuk jawaban gagal.
-export async function handleLms({ match, method, readBody, wa, db, queue, config, fail }) {
+export async function handleLms({ match, method, readBody, wa, db, queue, config, app, fail }) {
   const branchId = parseBranchId(match[1])
   if (!branchId) fail(400, 'branchId harus bilangan bulat positif')
   const route = match[2]
@@ -71,12 +77,12 @@ export async function handleLms({ match, method, readBody, wa, db, queue, config
   if (body.text.length > MAX_TEXT) fail(400, `text maksimal ${MAX_TEXT} karakter`)
   const ref = typeof body.idempotencyKey === 'string' && body.idempotencyKey ? body.idempotencyKey.slice(0, 128) : null
   if (ref) {
-    const existing = db.getMessageByRef(ref)
+    const existing = db.getMessageByRef(ref, app)
     if (existing) return [202, { id: existing.id, status: existing.status, duplicate: true }]
   }
   if (!wa.isReady()) fail(409, 'WhatsApp belum terhubung')
   if (db.isOptedOut(phone)) fail(422, 'penerima sudah berhenti berlangganan (opt-out)')
-  const { message, duplicate } = db.enqueue({ phone, type: 'text', content: { text: body.text }, ref })
+  const { message, duplicate } = db.enqueue({ phone, type: 'text', content: { text: body.text }, ref, app })
   if (!duplicate) queue.notify()
   return [202, { id: message.id, status: message.status, duplicate }]
 }

@@ -1,15 +1,20 @@
 import { test, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { openDb } from '../src/db.js'
-import { createApp, parseMessageBody, checkApiKey } from '../src/server.js'
+import { createApp, parseMessageBody } from '../src/server.js'
 import { createQueue } from '../src/queue.js'
 import { testConfig, fakeWa, fakeWebhook } from './helpers.js'
 
 const KEY = 'kunci-rahasia-untuk-tes-123456'
+const TOKO = 'kunci-toko-untuk-tes-1234567890'
+const KASIR = 'kunci-kasir-untuk-tes-123456789'
 let server, base, db
 
 before(async () => {
-  const config = testConfig()
+  const config = testConfig({
+    authFailLimit: 5,
+    appKeys: [{ name: 'toko', scopes: ['send'], key: TOKO }, { name: 'kasir', scopes: ['send', 'inbound'], key: KASIR }],
+  })
   db = openDb(':memory:')
   const wa = fakeWa()
   const webhook = fakeWebhook()
@@ -25,7 +30,7 @@ const api = (path, opts = {}) => fetch(base + path, { ...opts, headers: { author
 test('health tanpa API key', async () => {
   const res = await fetch(base + '/health')
   assert.equal(res.status, 200)
-  assert.equal((await res.json()).ok, true)
+  assert.deepEqual(await res.json(), { ok: true }, 'status WhatsApp tidak tampil untuk umum')
 })
 
 test('API menolak tanpa key yang benar', async () => {
@@ -55,6 +60,7 @@ test('validasi isi pesan', async () => {
   assert.equal((await api('/api/messages', { method: 'POST', body: JSON.stringify({ to: 'abc', text: 'x' }) })).status, 400)
   assert.equal((await api('/api/messages', { method: 'POST', body: '{rusak' })).status, 400)
   assert.equal((await api('/api/messages', { method: 'POST', body: JSON.stringify({ to: '0812345678', image: { url: 'file:///etc/passwd' } }) })).status, 400)
+  assert.equal((await api('/api/messages', { method: 'POST', body: JSON.stringify({ to: '0812345678', image: { url: 'http://127.0.0.1/' } }) })).status, 400)
 })
 
 test('opt-out lewat API memblokir pengiriman', async () => {
@@ -69,8 +75,49 @@ test('parseMessageBody', () => {
   assert.throws(() => parseMessageBody({ text: 'a', image: { url: 'https://x' } }))
 })
 
-test('checkApiKey', () => {
-  assert.equal(checkApiKey(KEY, [KEY]), true)
-  assert.equal(checkApiKey('lain', [KEY]), false)
-  assert.equal(checkApiKey(undefined, [KEY]), false)
+const as = (key, path, opts = {}) => api(path, { ...opts, headers: { authorization: `Bearer ${key}` } })
+const post = (key, path, body) => as(key, path, { method: 'POST', body: JSON.stringify(body) })
+
+test('kunci aplikasi hanya punya hak yang diberikan', async () => {
+  for (const [method, path] of [['GET', '/api/inbound'], ['GET', '/api/qr'], ['POST', '/api/pairing-code'], ['POST', '/api/logout'],
+    ['GET', '/api/optouts'], ['DELETE', '/api/optouts/0812345678'], ['DELETE', '/v1/branches/1/session'], ['POST', '/v1/branches/1/session'],
+    ['GET', '/v1/branches/1/session/qr']]) {
+    assert.equal((await as(TOKO, path, { method })).status, 403, `${method} ${path}`)
+  }
+  assert.equal((await as(TOKO, '/api/status')).status, 200)
+  assert.equal((await as(TOKO, '/v1/branches/1/session')).status, 200)
+  assert.equal((await as(KASIR, '/api/inbound')).status, 200)
+  assert.equal((await api('/api/inbound')).status, 200, 'API_KEYS tetap punya semua hak')
+  assert.equal((await as(TOKO, '/api/tidak-ada')).status, 404)
+})
+
+test('kunci aplikasi hanya melihat pesannya sendiri, ref tidak bentrok', async () => {
+  const kirim = async (key) => (await (await post(key, '/api/messages', { to: '081200000001', text: 'x', ref: 'sama' })).json())
+  const toko = await kirim(TOKO)
+  const kasir = await kirim(KASIR)
+  assert.equal(kasir.duplicate, false)
+  assert.notEqual(kasir.message.id, toko.message.id)
+  assert.equal(kasir.message.ref, 'sama')
+  assert.equal((await kirim(TOKO)).message.id, toko.message.id)
+
+  const list = async (key) => (await (await as(key, '/api/messages')).json()).messages.map((m) => m.id)
+  assert.deepEqual(await list(TOKO), [toko.message.id])
+  assert.ok((await list(KEY)).includes(toko.message.id) && (await list(KEY)).includes(kasir.message.id))
+  assert.equal((await as(TOKO, `/api/messages/${kasir.message.id}`)).status, 404)
+  assert.equal((await as(TOKO, `/api/messages/${kasir.message.id}`, { method: 'DELETE' })).status, 409)
+  assert.equal((await as(KASIR, `/api/messages/${kasir.message.id}`, { method: 'DELETE' })).status, 200)
+
+  const lms = async (key) => (await (await post(key, '/v1/branches/1/messages', { to: '081200000001', text: 'x', idempotencyKey: 'lms-1' })).json())
+  const a = await lms(TOKO)
+  assert.equal((await lms(TOKO)).id, a.id)
+  assert.notEqual((await lms(KASIR)).id, a.id)
+})
+
+// Terakhir, karena IP tes ikut terblokir.
+test('terlalu banyak kunci salah dijawab 429, kunci yang sudah dipakai tetap jalan', async () => {
+  let res
+  for (let i = 0; i < 6; i++) res = await as('salah', '/api/status')
+  assert.equal(res.status, 429)
+  assert.ok(Number(res.headers.get('retry-after')) > 0)
+  assert.equal((await api('/api/status')).status, 200)
 })

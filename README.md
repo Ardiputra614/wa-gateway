@@ -40,9 +40,10 @@ Dependensi hanya tiga: `baileys`, `pino`, `qrcode`. Server HTTP dan database mem
 
 Fitur:
 
-- Login dengan scan QR (terminal, `GET /api/qr`, atau panel logistik-web) atau dengan pairing code.
+- Kunci terpisah per aplikasi dengan hak terbatas (`APP_KEYS`), dan batas percobaan kunci salah per IP.
+- Login dengan scan QR (`GET /api/qr`, panel logistik-web, atau terminal) atau dengan pairing code.
 - Sesi tersimpan di `DATA_DIR/session` dan menyambung ulang sendiri saat koneksi putus.
-- Kirim teks, gambar, video, audio, dan dokumen (dari URL).
+- Kirim teks, gambar, video, audio, dan dokumen (dari URL publik; alamat internal ditolak).
 - Antrean SQLite: satu pesan per giliran dengan jarak tetap (`RATE_PER_MINUTE`), batas 24 jam (`RATE_PER_DAY`), coba ulang dengan jeda bertambah. Pesan yang tertinggal saat proses mati dikirim ulang saat start.
 - `ref` / `idempotencyKey` mencegah pesan dobel.
 - Cek nomor terdaftar di WhatsApp sebelum mengirim (`CHECK_NUMBER`).
@@ -116,7 +117,7 @@ Contoh untuk Ubuntu/Debian, dipasang di `/opt/wa-gateway` dan dijalankan oleh us
 Perintah sehari-hari:
 
 ```bash
-sudo journalctl -u wa-gateway -f        # lihat log (QR dan pairing code juga muncul di sini)
+sudo journalctl -u wa-gateway -f        # lihat log
 sudo systemctl restart wa-gateway       # start ulang setelah mengubah .env
 cd /opt/wa-gateway && sudo -u wagateway git pull && sudo -u wagateway npm ci --omit=dev && sudo systemctl restart wa-gateway   # update
 ```
@@ -128,10 +129,10 @@ Sesi WhatsApp dan database ada di `/opt/wa-gateway/data`; `git pull` tidak menye
 ARVEDEPLOY belum punya preset "Node biasa", tetapi preset **Next.js (SSR)** menjalankan `.next/standalone/server.js` dengan Node. `npm run build` di repo ini (`scripts/build-standalone.mjs`) menyiapkan folder itu, jadi gateway bisa dipasang tanpa mengubah ARVEDEPLOY.
 
 1. Di panel ARVEDEPLOY, buat project dari repo `wa-gateway`, branch `main`, preset **Next.js (SSR)**.
-2. Di **Environment**, isi minimal `API_KEYS` (minimal 32 karakter kalau dipakai logistik-web). Tambahkan `WEBHOOK_URL` dan `WEBHOOK_SECRET` kalau perlu. Isi `PAIRING_PHONE=628xxx` hanya kalau ingin login dengan pairing code dari log; kosongkan kalau nomor akan ditautkan dari panel logistik-web.
+2. Di **Environment**, isi minimal `API_KEYS` (minimal 32 karakter kalau dipakai logistik-web). Tambahkan `WEBHOOK_URL` dan `WEBHOOK_SECRET` kalau perlu. Isi `PAIRING_PHONE=628xxx` hanya kalau ingin login dengan pairing code; kosongkan kalau nomor akan ditautkan dari panel logistik-web.
 3. **Jangan isi `PORT`, `HOST`, dan `DATA_DIR`**, dan jangan menyalin isi `.env.example` ke Environment apa adanya. ARVEDEPLOY memberi port sendiri untuk setiap rilis (30000–39999); `PORT` yang diisi manual menimpa port itu dan health check gagal. `server.js` otomatis mendengar di `127.0.0.1` dan menyimpan sesi serta database di folder data permanen project (`$HOME/data`, terlihat di tab **File**).
 4. Health check: `/health`. Versi Node mengikuti `.nvmrc` (22); ubah di Pengaturan build project kalau ingin versi lain.
-5. Deploy, lalu tautkan nomor dari panel logistik-web, dari pairing code di log aplikasi, atau dari `GET /api/qr`.
+5. Deploy, lalu tautkan nomor dari panel logistik-web, dari pairing code di `GET /api/status`, atau dari `GET /api/qr`.
 6. Cek: `curl -H "Authorization: Bearer <API_KEY>" https://<domain-gateway>/api/status`.
 
 Catatan:
@@ -155,7 +156,7 @@ node --env-file=.env --disable-warning=ExperimentalWarning src/index.js
 ```bash
 cp .env.example .env   # isi API_KEYS
 docker compose up -d --build
-docker compose logs -f wa-gateway   # QR muncul di sini
+docker compose logs -f wa-gateway
 ```
 
 `docker-compose.yml` hanya membuka port di `127.0.0.1`.
@@ -166,7 +167,7 @@ Pilih salah satu cara. Setelah tertaut, `GET /api/status` menunjukkan `"state": 
 
 **Dari panel logistik-web:** buka pengaturan WhatsApp, pilih **Hubungkan**, lalu scan QR yang tampil dengan WhatsApp di HP > Perangkat tertaut > Tautkan perangkat. Kosongkan `PAIRING_PHONE` untuk cara ini.
 
-**QR dari log atau API:** scan QR yang tercetak di log, atau ambil sebagai gambar:
+**QR dari API:** ambil sebagai gambar:
 
 ```bash
 curl -H "Authorization: Bearer $API_KEY" http://localhost:3000/api/qr -o qr.png
@@ -174,7 +175,7 @@ curl -H "Authorization: Bearer $API_KEY" http://localhost:3000/api/qr -o qr.png
 
 QR berganti setiap sekitar 20 detik; ambil lagi kalau sudah kedaluwarsa. `GET /api/qr?format=text` memberi string QR mentah (`{"qr":"..."}`). Kalau QR belum ada atau nomor sudah tertaut, jawabannya `404`.
 
-**Pairing code (paling mudah di VPS tanpa layar):** isi `PAIRING_PHONE=628xxxx`, start ulang gateway, lalu ambil kodenya dari log. Bisa juga lewat API:
+**Pairing code (paling mudah di VPS tanpa layar):** isi `PAIRING_PHONE=628xxxx`, start ulang gateway, lalu baca `whatsapp.pairingCode` di `GET /api/status`. Bisa juga diminta langsung:
 
 ```bash
 curl -X POST -H "Authorization: Bearer $API_KEY" -H "content-type: application/json" \
@@ -184,6 +185,8 @@ curl -X POST -H "Authorization: Bearer $API_KEY" -H "content-type: application/j
 
 Masukkan kode itu di WhatsApp > Perangkat tertaut > Tautkan dengan nomor telepon.
 
+QR dan pairing code tidak ditulis ke log, karena siapa pun yang membacanya bisa ikut menautkan perangkat. Kalau memang ingin memakainya dari log, isi `LOG_LOGIN_CODES=true`, start ulang, lalu hapus lagi setelah nomor tertaut.
+
 Isi folder `DATA_DIR` setara login WhatsApp: jangan dibagikan, dan backup kalau perlu.
 
 ## Konfigurasi
@@ -192,7 +195,9 @@ Semua lewat environment variable (`.env` untuk systemd/Node, Environment untuk A
 
 | Variabel | Bawaan | Keterangan |
 | --- | --- | --- |
-| `API_KEYS` | (wajib) | Satu atau lebih kunci dipisah koma. Minimal 24 karakter; logistik-web butuh minimal 32. Buat dengan `openssl rand -hex 32`. |
+| `API_KEYS` | (wajib, kecuali `APP_KEYS` diisi) | Kunci dengan **semua hak**, dipisah koma. Minimal 24 karakter; logistik-web butuh minimal 32. Buat dengan `openssl rand -hex 32`. |
+| `APP_KEYS` | kosong | Kunci per aplikasi dengan hak terbatas: `nama:hak+hak:kunci`, dipisah koma. Lihat [Kunci per aplikasi](#kunci-per-aplikasi). |
+| `AUTH_FAIL_LIMIT` | `20` | Percobaan kunci salah per IP dalam 10 menit sebelum dijawab `429`; `0` = tanpa batas. |
 | `PORT` | `3000` | Port HTTP. **Kosongkan di ARVEDEPLOY.** |
 | `HOST` | `0.0.0.0` | Alamat yang didengar; `127.0.0.1` kalau hanya diakses dari server yang sama. Di ARVEDEPLOY otomatis `127.0.0.1`. |
 | `DATA_DIR` | `./data` | Folder sesi WhatsApp dan `gateway.db`. Di ARVEDEPLOY otomatis `$HOME/data`; jalur relatif ditaruh di bawah `$HOME`. |
@@ -204,15 +209,37 @@ Semua lewat environment variable (`.env` untuk systemd/Node, Environment untuk A
 | `RETRY_BASE_SECONDS` | `30` | Jeda coba ulang: 30, 60, 120 detik, dan seterusnya. |
 | `CHECK_NUMBER` | `true` | Cek nomor terdaftar di WhatsApp sebelum kirim. `false` untuk melewati. |
 | `DEFAULT_COUNTRY_CODE` | `62` | Pengganti awalan `0` pada nomor. |
-| `MAX_MEDIA_MB` | `16` | Ukuran maksimal media yang diunduh dari URL. |
+| `MAX_MEDIA_MB` | `16` | Ukuran maksimal media yang diunduh dari URL. Lebih dari itu pesan `failed`. |
 | `OPTOUT_KEYWORDS` | `STOP,BERHENTI,UNSUBSCRIBE` | Balasan penerima untuk berhenti. |
 | `OPTIN_KEYWORDS` | `MULAI,START` | Balasan penerima untuk berlangganan kembali. |
 | `OPTOUT_REPLY`, `OPTIN_REPLY` | teks bawaan | Balasan konfirmasi; isi kosong untuk tidak membalas. |
 | `PAIRING_PHONE` | kosong | Nomor (628xxx) untuk login dengan pairing code. Kosongkan kalau menautkan dari logistik-web. |
 | `LOG_RETENTION_DAYS` | `30` | Umur log pesan keluar dan masuk; `0` = simpan selamanya. |
 | `LOG_LEVEL` | `info` | Level log: `debug`, `info`, `warn`, `error`. |
+| `LOG_LOGIN_CODES` | `false` | `true` menulis QR dan pairing code ke log. |
 
 Start ulang gateway setelah mengubah konfigurasi (ARVEDEPLOY: deploy ulang atau restart dari panel).
+
+### Kunci per aplikasi
+
+Beri setiap aplikasi kuncinya sendiri di `APP_KEYS`, hanya dengan hak yang dibutuhkan:
+
+```dotenv
+APP_KEYS=toko:send:<kunci1>,logistik:send+session:<kunci2>
+```
+
+| Hak | Boleh |
+| --- | --- |
+| `send` | Kirim, lihat, dan batalkan pesan **miliknya sendiri** (`/api/messages`, `/v1/.../messages`) |
+| `inbound` | Baca pesan masuk (`/api/inbound`) |
+| `optout` | Lihat dan ubah daftar opt-out (`/api/optouts`) |
+| `session` | QR, pairing code, sambung, dan logout nomor (`/api/qr`, `/api/pairing-code`, `/api/logout`, `/v1/.../session`) |
+
+- `GET /api/status` dan `GET /v1/branches/{id}/session` boleh dibuka semua kunci yang benar. `pairingCode` hanya terisi untuk hak `session`.
+- Rute di luar haknya dijawab `403`. Pesan aplikasi lain dijawab seolah tidak ada, dan `ref` yang sama di dua aplikasi tidak bentrok.
+- logistik-web butuh `send+session`.
+- Nama: huruf, angka, `_`, `-` (maks. 32). Nama yang sama boleh dipakai dua kunci, misalnya saat mengganti kunci.
+- Memindahkan aplikasi dari `API_KEYS` ke `APP_KEYS`: pesan yang dulu dikirim dengan kunci lama tidak terlihat oleh kunci barunya dan `ref` lamanya tidak dikenali lagi, jadi pindahkan saat tidak ada pengiriman yang sedang diulang.
 
 ## API utama (`/api`)
 
@@ -220,7 +247,7 @@ Semua rute `/api/*` butuh header `Authorization: Bearer <API_KEY>` atau `x-api-k
 
 | Metode | Rute | Keterangan |
 | --- | --- | --- |
-| GET | `/health` | Tanpa API key. `{ "ok": true, "whatsapp": "<state>" }` |
+| GET | `/health` | Tanpa API key. `{ "ok": true }`; status WhatsApp ada di `/api/status` |
 | GET | `/api/status` | Status koneksi, batas WhatsApp, isi antrean |
 | GET | `/api/qr` | QR sebagai PNG; `?format=text` untuk string QR |
 | POST | `/api/pairing-code` | Minta pairing code |
@@ -274,7 +301,7 @@ Jawaban `202`:
 }
 ```
 
-Media (URL diunduh oleh gateway, jadi hanya pakai URL dari sistem Anda sendiri):
+Media diunduh oleh gateway. URL harus `http`/`https` di port bawaan (80/443) dan mengarah ke alamat internet publik; alamat internal (localhost, jaringan privat, metadata cloud) ditolak, juga lewat DNS atau redirect. Maksimal `MAX_MEDIA_MB`.
 
 ```json
 { "to": "081234567890", "image": { "url": "https://contoh.com/foto.jpg", "caption": "Bukti terima" } }
@@ -283,9 +310,9 @@ Media (URL diunduh oleh gateway, jadi hanya pakai URL dari sistem Anda sendiri):
 { "to": "081234567890", "document": { "url": "https://contoh.com/resi.pdf", "filename": "resi.pdf", "mimetype": "application/pdf" } }
 ```
 
-Kesalahan yang mungkin: `400` (nomor atau isi tidak valid, teks lebih dari 4096 karakter), `401` (key salah), `422` (penerima sudah opt-out).
+Kesalahan yang mungkin: `400` (nomor atau isi tidak valid, teks lebih dari 4096 karakter), `401` (key salah), `403` (kunci tidak punya hak), `422` (penerima sudah opt-out), `429` (terlalu banyak kunci salah dari IP ini; tunggu sesuai `Retry-After`).
 
-Status pesan: `queued` → `sending` → `sent` → `delivered` → `read`, atau `failed` / `cancelled`. Alasan gagal ada di `error`, misalnya `not_on_whatsapp`.
+Status pesan: `queued` → `sending` → `sent` → `delivered` → `read`, atau `failed` / `cancelled`. Alasan gagal ada di `error`, misalnya `nomor tidak terdaftar di WhatsApp` atau `alamat media tidak diizinkan`.
 
 ### Lihat dan batalkan pesan
 
@@ -343,11 +370,11 @@ Isi di `.env` logistik-web (atau Environment server tempat logistik-web berjalan
 
 ```dotenv
 WHATSAPP_GATEWAY_URL="https://wa.domain-anda.com"
-WHATSAPP_GATEWAY_API_KEY="<salah satu isi API_KEYS di gateway>"
+WHATSAPP_GATEWAY_API_KEY="<kunci logistik di APP_KEYS gateway, hak send+session>"
 ```
 
 - URL adalah alamat gateway **tanpa** `/api` atau `/v1`, harus `https` di production, tanpa user, password, `?`, atau `#`.
-- Key minimal 32 karakter tanpa spasi, dan sama dengan salah satu kunci di `API_KEYS` gateway.
+- Key minimal 32 karakter tanpa spasi, dan sama dengan kunci di `APP_KEYS` (hak `send+session`) atau `API_KEYS` gateway.
 - Pakai **mode WhatsApp Perusahaan** (satu nomor untuk semua cabang, bawaan logistik-web). wa-gateway hanya memegang satu nomor; di mode per-cabang semua cabang akan terlihat memakai nomor yang sama.
 - Kosongkan `PAIRING_PHONE` di gateway supaya QR tampil di panel logistik-web.
 - Opsional: `WHATSAPP_DAILY_LIMIT` di logistik-web (bawaan 200 per 24 jam) membatasi dari sisi logistik-web; `RATE_PER_MINUTE` dan `RATE_PER_DAY` di gateway tetap berlaku. Isi `RATE_PER_MINUTE=6` di gateway kalau ingin jarak 10 detik antar pesan seperti yang diasumsikan logistik-web.
@@ -513,12 +540,15 @@ Simpan `message.id`, lalu perbarui status dari webhook `message.status` atau dar
 | `logged_out` | Perangkat diputus dari HP atau lewat logout. Tautkan ulang nomor. |
 | Pesan `failed` dengan `not_on_whatsapp` | Nomor tujuan tidak terdaftar di WhatsApp. |
 | Antrean tidak jalan, `pausedReason: daily_limit_reached` | Batas `RATE_PER_DAY` tercapai. Pesan dikirim saat kuota terbuka lagi. |
+| `403` `API key ini tidak punya hak "..."` | Tambahkan hak itu ke kunci aplikasinya di `APP_KEYS`, lalu start ulang gateway. |
+| `429` terlalu banyak percobaan | Ada aplikasi di IP itu yang memakai kunci salah. Perbaiki kuncinya; blokir hilang sendiri dalam 10 menit. Lewat proxy, pastikan `X-Forwarded-For` diteruskan supaya IP pemanggil terbaca. |
+| Pesan media `failed` dengan `alamat media tidak diizinkan` | URL mengarah ke alamat internal atau port selain 80/443. Pakai URL publik. |
 
 ## Keamanan
 
 - **Jangan bagikan API key** ke orang atau aplikasi yang tidak perlu, dan jangan taruh di kode frontend atau repo. Simpan di `.env` (izin `600`) atau Environment panel.
-- **Ganti API key** kalau bocor, atau secara berkala, tanpa downtime: tambahkan kunci baru ke `API_KEYS` (`lama,baru`), start ulang gateway, pindahkan semua aplikasi (termasuk logistik-web) ke kunci baru, lalu hapus kunci lama dan start ulang lagi.
-- Pakai kunci berbeda untuk setiap aplikasi supaya satu kunci bisa dicabut tanpa mengganggu yang lain.
+- **Ganti API key** kalau bocor, atau secara berkala, tanpa downtime: tambahkan kunci baru di samping yang lama (`API_KEYS=lama,baru`, atau entri `APP_KEYS` kedua dengan nama yang sama), start ulang gateway, pindahkan semua aplikasi (termasuk logistik-web) ke kunci baru, lalu hapus kunci lama dan start ulang lagi.
+- Pakai kunci berbeda untuk setiap aplikasi lewat `APP_KEYS`, dengan hak sesedikit mungkin. Simpan kunci di `API_KEYS` (semua hak) hanya untuk Anda sendiri.
 - Buka gateway ke internet hanya lewat HTTPS (reverse proxy atau ARVEDEPLOY).
 - Folder `DATA_DIR` berisi sesi login WhatsApp dan log pesan; jaga hak aksesnya dan jangan dibagikan.
 - `WEBHOOK_SECRET` juga rahasia; verifikasi tanda tangan di penerima webhook.
@@ -543,6 +573,8 @@ src/
   inbound.js    pesan masuk dan kata kunci opt-out
   webhook.js    pengiriman webhook bertanda tangan
   server.js     REST API /api
+  auth.js       API key, hak per aplikasi, batas percobaan kunci salah
+  media.js      mengunduh media tanpa menjangkau alamat internal
   lms.js        lapisan kompatibel logistik-web /v1
   db.js         SQLite (node:sqlite) dan izin file database
   phone.js      normalisasi nomor

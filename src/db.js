@@ -46,6 +46,18 @@ CREATE TABLE IF NOT EXISTS optouts (
 );
 `
 
+// Pesan dari APP_KEYS menyimpan nama aplikasinya di kolom app (NULL untuk API_KEYS). Kolom
+// ref unik untuk seluruh tabel, jadi ref-nya diberi awalan nama aplikasi supaya dua
+// aplikasi boleh memakai ref yang sama tanpa saling melihat pesan.
+const SEP = '\u001f'
+const toDbRef = (ref, app) => (ref && app ? `${app}${SEP}${ref}` : ref)
+const fromDbRef = (ref, app) => (ref && app ? ref.slice(app.length + SEP.length) : ref)
+
+function migrate(db) {
+  const hasApp = db.prepare('PRAGMA table_info(messages)').all().some((c) => c.name === 'app')
+  if (!hasApp) db.exec('ALTER TABLE messages ADD COLUMN app TEXT')
+}
+
 // Urutan status supaya status lama (mis. "delivered" yang datang telat) tidak menimpa status baru ("read").
 const RANK = { queued: 0, sending: 1, sent: 2, delivered: 3, read: 4, played: 5 }
 
@@ -53,7 +65,7 @@ function rowToMessage(row) {
   if (!row) return null
   return {
     id: row.id,
-    ref: row.ref,
+    ref: fromDbRef(row.ref, row.app),
     to: row.phone,
     type: row.type,
     content: JSON.parse(row.content),
@@ -143,6 +155,7 @@ export function openDb(file, { log } = {}) {
   const db = new DatabaseSync(file)
   db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;')
   db.exec(SCHEMA)
+  migrate(db)
   return createStore(db)
 }
 
@@ -152,29 +165,33 @@ function createStore(db) {
   const store = {
     close: () => db.close(),
 
-    enqueue({ phone, type, content, ref = null, now = Date.now() }) {
-      if (ref) {
-        const existing = stmt('SELECT * FROM messages WHERE ref = ?').get(ref)
+    enqueue({ phone, type, content, ref = null, app = null, now = Date.now() }) {
+      const dbRef = toDbRef(ref, app)
+      if (dbRef) {
+        const existing = stmt('SELECT * FROM messages WHERE ref = ?').get(dbRef)
         if (existing) return { message: rowToMessage(existing), duplicate: true }
       }
       const id = randomUUID()
-      stmt(`INSERT INTO messages (id, ref, phone, type, content, status, next_attempt_at, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, ?)`).run(id, ref, phone, type, JSON.stringify(content), now, now, now)
+      stmt(`INSERT INTO messages (id, ref, app, phone, type, content, status, next_attempt_at, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?)`).run(id, dbRef, app, phone, type, JSON.stringify(content), now, now, now)
       return { message: store.getMessage(id), duplicate: false }
     },
 
-    getMessage(id) {
-      return rowToMessage(stmt('SELECT * FROM messages WHERE id = ?').get(id))
+    // app diisi = hanya pesan milik aplikasi itu; kosong = semua pesan.
+    getMessage(id, app = null) {
+      const row = stmt('SELECT * FROM messages WHERE id = ?').get(id)
+      return row && (!app || row.app === app) ? rowToMessage(row) : null
     },
 
-    getMessageByRef(ref) {
-      const row = stmt('SELECT * FROM messages WHERE ref = ?').get(ref)
+    getMessageByRef(ref, app = null) {
+      const row = stmt('SELECT * FROM messages WHERE ref = ?').get(toDbRef(ref, app))
       return row ? rowToMessage(row) : null
     },
 
-    listMessages({ status, phone, limit = 50, offset = 0 } = {}) {
+    listMessages({ app, status, phone, limit = 50, offset = 0 } = {}) {
       const where = []
       const args = []
+      if (app) { where.push('app = ?'); args.push(app) }
       if (status) { where.push('status = ?'); args.push(status) }
       if (phone) { where.push('phone = ?'); args.push(phone) }
       const sql = `SELECT * FROM messages ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
