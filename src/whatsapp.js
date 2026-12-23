@@ -8,6 +8,7 @@ import makeWASocket, {
 } from 'baileys'
 import { PermanentError } from './queue.js'
 import { jidToPhone, phoneToJid } from './phone.js'
+import { fetchMedia } from './media.js'
 
 const STATUS_NAMES = { 0: 'failed', 2: 'sent', 3: 'delivered', 4: 'read', 5: 'played' }
 
@@ -41,14 +42,16 @@ export function senderPhone(key) {
   return null
 }
 
-export function buildContent(type, content) {
+// media: isi file yang sudah diunduh fetchMedia. URL tidak pernah diteruskan ke Baileys,
+// karena Baileys mengunduhnya tanpa memeriksa alamat atau ukuran.
+export function buildContent(type, content, media) {
   switch (type) {
     case 'text': return { text: content.text }
-    case 'image': return { image: { url: content.url }, caption: content.caption }
-    case 'video': return { video: { url: content.url }, caption: content.caption }
-    case 'audio': return { audio: { url: content.url }, mimetype: content.mimetype || 'audio/mpeg' }
+    case 'image': return { image: media, caption: content.caption }
+    case 'video': return { video: media, caption: content.caption }
+    case 'audio': return { audio: media, mimetype: content.mimetype || 'audio/mpeg' }
     case 'document': return {
-      document: { url: content.url },
+      document: media,
       fileName: content.filename || 'dokumen',
       mimetype: content.mimetype || 'application/octet-stream',
       caption: content.caption,
@@ -58,12 +61,14 @@ export function buildContent(type, content) {
 }
 
 export class WhatsApp extends EventEmitter {
-  constructor({ sessionDir, logger, pairingPhone = '', checkNumber = true }) {
+  constructor({ sessionDir, logger, pairingPhone = '', checkNumber = true, maxMediaBytes = 16 * 1024 * 1024, logLoginCodes = false }) {
     super()
     this.sessionDir = sessionDir
     this.logger = logger
     this.pairingPhone = pairingPhone
     this.checkNumber = checkNumber
+    this.maxMediaBytes = maxMediaBytes
+    this.logLoginCodes = logLoginCodes
     this.sock = null
     this.state = 'starting'
     this.qr = null
@@ -234,7 +239,9 @@ export class WhatsApp extends EventEmitter {
     const code = await this.sock.requestPairingCode(phone)
     this.pairingCode = code
     this.setState('pairing')
-    this.logger.info({ code }, 'masukkan pairing code ini di WhatsApp > Perangkat tertaut > Tautkan dengan nomor telepon')
+    this.logger.info(this.logLoginCodes ? { code } : {}, this.logLoginCodes
+      ? 'masukkan pairing code ini di WhatsApp > Perangkat tertaut > Tautkan dengan nomor telepon'
+      : 'pairing code siap; ambil dari GET /api/status, lalu masukkan di WhatsApp > Perangkat tertaut > Tautkan dengan nomor telepon')
     return code
   }
 
@@ -246,7 +253,9 @@ export class WhatsApp extends EventEmitter {
       if (!result?.exists) throw new PermanentError('nomor tidak terdaftar di WhatsApp', 'not_on_whatsapp')
       jid = result.jid || jid
     }
-    const sent = await this.sock.sendMessage(jid, buildContent(type, content))
+    const media = type === 'text' ? undefined : await fetchMedia(content.url, { maxBytes: this.maxMediaBytes })
+    if (!this.isReady()) throw new Error('WhatsApp terputus saat mengunduh media')
+    const sent = await this.sock.sendMessage(jid, buildContent(type, content, media))
     if (!sent?.key?.id) throw new Error('WhatsApp tidak mengembalikan ID pesan')
     return sent.key.id
   }

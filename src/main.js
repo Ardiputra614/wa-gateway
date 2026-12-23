@@ -39,10 +39,13 @@ const wa = new WhatsApp({
   logger,
   pairingPhone: config.pairingPhone,
   checkNumber: config.checkNumber,
+  maxMediaBytes: config.maxMediaBytes,
+  logLoginCodes: config.logLoginCodes,
 })
 const queue = createQueue({ db, wa, webhook, config, logger })
 
 wa.on('qr', async (qr) => {
+  if (!config.logLoginCodes) return logger.info('QR siap; ambil dari GET /api/qr lalu scan di WhatsApp > Perangkat tertaut')
   logger.info('scan QR ini di WhatsApp > Perangkat tertaut, atau buka GET /api/qr')
   console.log(await QRCode.toString(qr, { type: 'terminal', small: true }))
 })
