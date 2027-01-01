@@ -3,7 +3,9 @@ import { timingSafeEqual, createHash } from 'node:crypto'
 import { isIP } from 'node:net'
 import { isPublicAddress } from './media.js'
 
-export const SCOPES = ['send', 'inbound', 'optout', 'session']
+// 'mcp' menandai kunci untuk agen AI: hanya boleh dipakai bersama 'send', wajib punya daftar
+// penerima dan jatah harian (lihat validateConfig), dan tidak dimiliki kunci API_KEYS.
+export const SCOPES = ['send', 'inbound', 'optout', 'session', 'mcp']
 
 const digest = (value) => createHash('sha256').update(String(value)).digest()
 
@@ -11,7 +13,7 @@ const digest = (value) => createHash('sha256').update(String(value)).digest()
 // APP_KEYS hanya punya hak yang ditulis dan hanya melihat pesan milik aplikasinya.
 export function createClients({ apiKeys = [], appKeys = [] }) {
   return [
-    ...apiKeys.map((key) => ({ app: null, scopes: new Set(SCOPES), hash: digest(key) })),
+    ...apiKeys.map((key) => ({ app: null, scopes: new Set(SCOPES.filter((s) => s !== 'mcp')), hash: digest(key) })),
     ...appKeys.map(({ name, scopes, key }) => ({ app: name, scopes: new Set(scopes), hash: digest(key) })),
   ]
 }

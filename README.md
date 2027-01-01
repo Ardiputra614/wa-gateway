@@ -23,10 +23,12 @@ Dependensi hanya tiga: `baileys`, `pino`, `qrcode`. Server HTTP dan database mem
 9. [Webhook](#webhook)
 10. [Antrean dan batas kirim](#antrean-dan-batas-kirim)
 11. [Opt-out: STOP dan MULAI](#opt-out-stop-dan-mulai)
-12. [Contoh integrasi dari aplikasi lain](#contoh-integrasi-dari-aplikasi-lain)
-13. [Pemecahan masalah](#pemecahan-masalah)
-14. [Keamanan](#keamanan)
-15. [Pengembangan](#pengembangan)
+12. [Akses untuk agen AI (MCP)](#akses-untuk-agen-ai-mcp)
+13. [Daftar penerima, jatah, dan catatan kiriman](#daftar-penerima-jatah-dan-catatan-kiriman)
+14. [Contoh integrasi dari aplikasi lain](#contoh-integrasi-dari-aplikasi-lain)
+15. [Pemecahan masalah](#pemecahan-masalah)
+16. [Keamanan](#keamanan)
+17. [Pengembangan](#pengembangan)
 
 ## Baca dulu: risiko blokir
 
@@ -49,6 +51,8 @@ Fitur:
 - Cek nomor terdaftar di WhatsApp sebelum mengirim (`CHECK_NUMBER`).
 - Antrean berhenti sendiri kalau WhatsApp sedang membatasi akun menghubungi chat baru.
 - Opt-out: penerima membalas `STOP` dan tidak dikirimi lagi; `MULAI` untuk berlangganan kembali.
+- Daftar penerima yang disetujui dan jatah harian per aplikasi, plus catatan semua permintaan kirim, termasuk yang ditolak.
+- Pintu MCP (`POST /mcp`) supaya agen AI bisa mengirim teks dengan kunci yang dibatasi.
 - Webhook `message.received`, `message.status`, `connection.update`, `optout.added`, `optout.removed`, ditandatangani HMAC-SHA256.
 - Lapisan kompatibel logistik-web: `/v1/branches/{branchId}/session`, `/session/qr`, `/messages`.
 - Log pesan dihapus otomatis setelah `LOG_RETENTION_DAYS`.
@@ -215,6 +219,9 @@ Semua lewat environment variable (`.env` untuk systemd/Node, Environment untuk A
 | `OPTOUT_REPLY`, `OPTIN_REPLY` | teks bawaan | Balasan konfirmasi; isi kosong untuk tidak membalas. |
 | `PAIRING_PHONE` | kosong | Nomor (628xxx) untuk login dengan pairing code. Kosongkan kalau menautkan dari logistik-web. |
 | `LOG_RETENTION_DAYS` | `30` | Umur log pesan keluar dan masuk; `0` = simpan selamanya. |
+| `APP_RECIPIENTS` | kosong | Daftar penerima yang disetujui per aplikasi: `nama:nomor+nomor`, dipisah koma. Aplikasi yang tidak ditulis tidak dibatasi (kecuali MCP, yang wajib diisi). |
+| `APP_DAILY_LIMIT` | kosong | Jatah pesan per 24 jam per aplikasi: `nama:jumlah`, dipisah koma. Wajib untuk MCP. |
+| `AUDIT_RETENTION_DAYS` | `365` | Umur catatan kiriman; `0` = tidak dihapus karena umur. Paling banyak 100.000 baris. |
 | `LOG_LEVEL` | `info` | Level log: `debug`, `info`, `warn`, `error`. |
 | `LOG_LOGIN_CODES` | `false` | `true` menulis QR dan pairing code ke log. |
 
@@ -234,6 +241,7 @@ APP_KEYS=toko:send:<kunci1>,logistik:send+session:<kunci2>
 | `inbound` | Baca pesan masuk (`/api/inbound`) |
 | `optout` | Lihat dan ubah daftar opt-out (`/api/optouts`) |
 | `session` | QR, pairing code, sambung, dan logout nomor (`/api/qr`, `/api/pairing-code`, `/api/logout`, `/v1/.../session`) |
+| `mcp` | Pintu agen AI (`POST /mcp`). Hanya boleh digabung dengan `send`, lihat [Akses untuk agen AI](#akses-untuk-agen-ai-mcp) |
 
 - `GET /api/status` dan `GET /v1/branches/{id}/session` boleh dibuka semua kunci yang benar. `pairingCode` hanya terisi untuk hak `session`.
 - Rute di luar haknya dijawab `403`. Pesan aplikasi lain dijawab seolah tidak ada, dan `ref` yang sama di dua aplikasi tidak bentrok.
@@ -256,6 +264,8 @@ Semua rute `/api/*` butuh header `Authorization: Bearer <API_KEY>` atau `x-api-k
 | GET | `/api/messages` | Daftar pesan; filter `status`, `to`, `limit` (maks. 200), `offset` |
 | GET | `/api/messages/:id` | Detail dan status satu pesan |
 | DELETE | `/api/messages/:id` | Batalkan pesan yang masih antre |
+| GET | `/api/audit` | Catatan kiriman (hanya kunci `API_KEYS`); filter `app`, `to`, `outcome`, `limit`, `offset` |
+| POST | `/mcp` | Server MCP untuk agen AI (kunci berhak `mcp`) |
 | GET | `/api/inbound` | Pesan masuk; filter `from`, `limit`, `offset` |
 | GET | `/api/optouts` | Daftar opt-out |
 | POST | `/api/optouts` | Tambah nomor ke opt-out |
@@ -310,7 +320,7 @@ Media diunduh oleh gateway. URL harus `http`/`https` di port bawaan (80/443) dan
 { "to": "081234567890", "document": { "url": "https://contoh.com/resi.pdf", "filename": "resi.pdf", "mimetype": "application/pdf" } }
 ```
 
-Kesalahan yang mungkin: `400` (nomor atau isi tidak valid, teks lebih dari 4096 karakter), `401` (key salah), `403` (kunci tidak punya hak), `422` (penerima sudah opt-out), `429` (terlalu banyak kunci salah dari IP ini; tunggu sesuai `Retry-After`).
+Kesalahan yang mungkin: `400` (nomor atau isi tidak valid, teks lebih dari 4096 karakter), `401` (key salah), `403` (kunci tidak punya hak, atau nomor di luar `APP_RECIPIENTS`), `422` (penerima sudah opt-out), `429` (jatah `APP_DAILY_LIMIT` habis, atau terlalu banyak kunci salah dari IP ini; tunggu sesuai `Retry-After`).
 
 Status pesan: `queued` → `sending` → `sent` → `delivered` → `read`, atau `failed` / `cancelled`. Alasan gagal ada di `error`, misalnya `nomor tidak terdaftar di WhatsApp` atau `alamat media tidak diizinkan`.
 
@@ -441,7 +451,7 @@ Event lain: `optout.removed`. `source` bernilai `keyword` (penerima membalas) at
 Header yang dikirim:
 
 - `x-wa-gateway-event`: nama event
-- `x-wa-gateway-timestamp`: waktu kirim (milidetik)
+- `x-wa-gateway-timestamp`: waktu kirim (detik Unix)
 - `x-wa-gateway-signature`: `sha256=<hex>`, yaitu `HMAC-SHA256(WEBHOOK_SECRET, timestamp + "." + body)`
 
 Balas dengan `2xx`. `5xx`, `408`, `429`, atau timeout dicoba ulang 3 kali (2, 10, 30 detik); `4xx` lain tidak dicoba ulang.
@@ -454,7 +464,7 @@ const ts = req.headers['x-wa-gateway-timestamp']
 const expected = 'sha256=' + createHmac('sha256', process.env.WA_WEBHOOK_SECRET).update(`${ts}.${rawBody}`).digest('hex')
 const given = String(req.headers['x-wa-gateway-signature'] || '')
 const valid = given.length === expected.length && timingSafeEqual(Buffer.from(expected), Buffer.from(given))
-const fresh = Math.abs(Date.now() - Number(ts)) < 5 * 60 * 1000
+const fresh = Math.abs(Date.now() / 1000 - Number(ts)) < 5 * 60
 ```
 
 Verifikasi di PHP/Laravel:
@@ -463,7 +473,7 @@ Verifikasi di PHP/Laravel:
 $ts = $request->header('x-wa-gateway-timestamp');
 $expected = 'sha256=' . hash_hmac('sha256', $ts . '.' . $request->getContent(), env('WA_WEBHOOK_SECRET'));
 $valid = hash_equals($expected, (string) $request->header('x-wa-gateway-signature'));
-$fresh = abs(now()->getTimestampMs() - (int) $ts) < 5 * 60 * 1000;
+$fresh = abs(now()->getTimestamp() - (int) $ts) < 5 * 60;
 ```
 
 Pakai body mentah (bukan JSON yang sudah di-parse ulang) saat menghitung tanda tangan, dan tolak timestamp yang terlalu lama supaya permintaan lama tidak bisa diputar ulang.
@@ -484,6 +494,37 @@ Pakai body mentah (bukan JSON yang sudah di-parse ulang) saat menghitung tanda t
 - Pesan baru ke nomor opt-out ditolak `422`; pesan yang sudah di antrean ditandai `failed`.
 - Kelola juga lewat `GET/POST/DELETE /api/optouts`. Setiap perubahan memicu webhook `optout.added` / `optout.removed`.
 - Sebutkan di pesan pertama ke penerima bahwa mereka bisa membalas STOP.
+
+## Akses untuk agen AI (MCP)
+
+Agen AI (misalnya Claude) bisa disambungkan ke `https://wa.domain-anda.com/mcp`. Beri kunci khusus, jangan pernah kunci `API_KEYS`:
+
+```dotenv
+APP_KEYS=claude:send+mcp:<kunci acak, buat dengan openssl rand -hex 32>
+APP_RECIPIENTS=claude:081111111111+082222222222
+APP_DAILY_LIMIT=claude:20
+```
+
+Gateway menolak start kalau kunci `mcp` tidak punya daftar penerima atau jatah harian, atau punya hak lain selain `send`.
+
+Yang bisa dilakukan kunci ini:
+
+- `kirim_pesan` (`to`, `text`, `ref` opsional): satu pesan teks ke nomor di daftar. Ditolak kalau WhatsApp belum terhubung.
+- `status_pesan` (`id`): status pesan yang dikirim kunci ini.
+- `info_kirim`: sambungan WhatsApp, sisa jatah, dan jumlah penerima yang disetujui.
+
+Batas yang sama berlaku kalau kunci itu dipakai lewat `/api` atau `/v1`, dan media ditolak.
+
+Sambungan memakai header `Authorization: Bearer <kunci>` (atau `x-api-key`), jadi klien harus bisa mengirim header tetap. Gateway tidak menyediakan OAuth. Protokol yang didukung: Streamable HTTP tanpa sesi, revisi `2025-03-26` sampai `2025-11-25`.
+
+Simpan kunci hanya di pengaturan konektor, jangan ditempel di chat. **Mencabut akses:** hapus entri kunci itu beserta `APP_RECIPIENTS` dan `APP_DAILY_LIMIT`-nya, lalu start ulang. Pesan kunci itu yang masih antre ikut dibatalkan.
+
+## Daftar penerima, jatah, dan catatan kiriman
+
+- `APP_RECIPIENTS` dan `APP_DAILY_LIMIT` bisa dipakai aplikasi mana pun di `APP_KEYS`. Nama yang tidak ada di `APP_KEYS` atau format yang salah menghentikan gateway saat start, supaya salah ketik tidak membuka batas.
+- Jatah dihitung dari pesan yang diterima dalam 24 jam terakhir, kecuali yang dibatalkan. `RATE_PER_DAY` tetap berlaku untuk gabungan semua aplikasi.
+- Pesan antre dari nama aplikasi yang sudah tidak ada di `APP_KEYS`, atau ke nomor yang sudah dikeluarkan dari daftar, ditandai `failed`. Jadi mengganti nama aplikasi juga membatalkan antreannya.
+- Catatan (`GET /api/audit`, hanya kunci `API_KEYS`) berisi `diterima`, `ditolak` beserta alasannya, `duplikat`, `dibatalkan`, `terkirim`, dan `gagal`. Isi pesan hanya disimpan untuk kunci `mcp`. Percobaan dengan API key yang salah ditulis ke log aplikasi, bukan ke catatan.
 
 ## Contoh integrasi dari aplikasi lain
 
@@ -550,6 +591,7 @@ Simpan `message.id`, lalu perbarui status dari webhook `message.status` atau dar
 - **Ganti API key** kalau bocor, atau secara berkala, tanpa downtime: tambahkan kunci baru di samping yang lama (`API_KEYS=lama,baru`, atau entri `APP_KEYS` kedua dengan nama yang sama), start ulang gateway, pindahkan semua aplikasi (termasuk logistik-web) ke kunci baru, lalu hapus kunci lama dan start ulang lagi.
 - Pakai kunci berbeda untuk setiap aplikasi lewat `APP_KEYS`, dengan hak sesedikit mungkin. Simpan kunci di `API_KEYS` (semua hak) hanya untuk Anda sendiri.
 - Buka gateway ke internet hanya lewat HTTPS (reverse proxy atau ARVEDEPLOY).
+- Untuk agen AI, pakai hanya kunci `send+mcp` dengan daftar penerima dan jatah kecil.
 - Folder `DATA_DIR` berisi sesi login WhatsApp dan log pesan; jaga hak aksesnya dan jangan dibagikan.
 - `WEBHOOK_SECRET` juga rahasia; verifikasi tanda tangan di penerima webhook.
 - `POST /api/logout` atau `DELETE /v1/branches/{id}/session` memutus perangkat tertaut dan menghapus sesi.
@@ -573,6 +615,8 @@ src/
   inbound.js    pesan masuk dan kata kunci opt-out
   webhook.js    pengiriman webhook bertanda tangan
   server.js     REST API /api
+  send.js       batas penerima, jatah, dan catatan untuk semua jalur kirim
+  mcp.js        server MCP untuk agen AI
   auth.js       API key, hak per aplikasi, batas percobaan kunci salah
   media.js      mengunduh media tanpa menjangkau alamat internal
   lms.js        lapisan kompatibel logistik-web /v1

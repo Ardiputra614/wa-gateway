@@ -6,9 +6,8 @@
 // (satu nomor untuk semua cabang). Di mode per-cabang semua cabang akan terlihat
 // memakai nomor yang sama.
 import QRCode from 'qrcode'
-import { normalizePhone } from './phone.js'
+import { HttpError, parseMessageBody } from './send.js'
 
-const MAX_TEXT = 4096
 const BRANCH = /^\/v1\/branches\/([^/]+)\/(session|session\/qr|messages)$/
 
 export function parseBranchId(raw) {
@@ -42,7 +41,7 @@ export function lmsScope(match, method) {
 }
 
 // Menjawab satu permintaan /v1/... Melempar error dengan .status untuk jawaban gagal.
-export async function handleLms({ match, method, readBody, wa, db, queue, config, app, fail }) {
+export async function handleLms({ match, method, readBody, wa, db, config, submit, fail }) {
   const branchId = parseBranchId(match[1])
   if (!branchId) fail(400, 'branchId harus bilangan bulat positif')
   const route = match[2]
@@ -71,18 +70,15 @@ export async function handleLms({ match, method, readBody, wa, db, queue, config
   // messages
   if (method !== 'POST') fail(405, 'metode tidak didukung')
   const body = await readBody()
-  const phone = normalizePhone(body.to, config.defaultCountryCode)
-  if (!phone) fail(400, 'to (nomor tujuan) tidak valid')
-  if (typeof body.text !== 'string' || !body.text.trim()) fail(400, 'text tidak boleh kosong')
-  if (body.text.length > MAX_TEXT) fail(400, `text maksimal ${MAX_TEXT} karakter`)
-  const ref = typeof body.idempotencyKey === 'string' && body.idempotencyKey ? body.idempotencyKey.slice(0, 128) : null
-  if (ref) {
-    const existing = db.getMessageByRef(ref, app)
-    if (existing) return [202, { id: existing.id, status: existing.status, duplicate: true }]
-  }
-  if (!wa.isReady()) fail(409, 'WhatsApp belum terhubung')
-  if (db.isOptedOut(phone)) fail(422, 'penerima sudah berhenti berlangganan (opt-out)')
-  const { message, duplicate } = db.enqueue({ phone, type: 'text', content: { text: body.text }, ref, app })
-  if (!duplicate) queue.notify()
+  const { message, duplicate } = submit({
+    via: 'v1',
+    to: body.to,
+    ref: body.idempotencyKey,
+    requireReady: true,
+    parse: () => {
+      if (typeof body.text !== 'string') throw new HttpError(400, 'text tidak boleh kosong')
+      return parseMessageBody({ text: body.text })
+    },
+  })
   return [202, { id: message.id, status: message.status, duplicate }]
 }
