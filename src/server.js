@@ -4,19 +4,12 @@ import QRCode from 'qrcode'
 import { normalizePhone } from './phone.js'
 import { matchLms, handleLms, lmsScope } from './lms.js'
 import { createClients, createAuthGuard, clientIp } from './auth.js'
-import { parseMediaUrl } from './media.js'
+import { HttpError, parseMessageBody, submitMessage } from './send.js'
+import { handleMcp } from './mcp.js'
 
-const MEDIA_TYPES = ['image', 'video', 'audio', 'document']
+export { parseMessageBody }
+
 const MAX_BODY = 1024 * 1024
-const MAX_TEXT = 4096
-
-class HttpError extends Error {
-  constructor(status, message, headers) {
-    super(message)
-    this.status = status
-    this.headers = headers
-  }
-}
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
@@ -40,25 +33,6 @@ function send(res, status, data, headers = {}) {
   res.end(JSON.stringify(data))
 }
 
-// Mengubah body permintaan menjadi { type, content }. Melempar HttpError kalau tidak valid.
-export function parseMessageBody(body) {
-  const keys = ['text', ...MEDIA_TYPES].filter((k) => body[k] !== undefined)
-  if (keys.length !== 1) throw new HttpError(400, 'isi tepat satu dari: text, image, video, audio, document')
-  const type = keys[0]
-  if (type === 'text') {
-    if (typeof body.text !== 'string' || !body.text.trim()) throw new HttpError(400, 'text tidak boleh kosong')
-    if (body.text.length > MAX_TEXT) throw new HttpError(400, `text maksimal ${MAX_TEXT} karakter`)
-    return { type, content: { text: body.text } }
-  }
-  const media = body[type]
-  if (!media || typeof media !== 'object' || typeof media.url !== 'string' || !parseMediaUrl(media.url)) throw new HttpError(400, `${type}.url wajib berupa URL http/https publik di port bawaan`)
-  const content = { url: media.url }
-  if (typeof media.caption === 'string') content.caption = media.caption.slice(0, 1024)
-  if (typeof media.mimetype === 'string') content.mimetype = media.mimetype
-  if (type === 'document' && typeof media.filename === 'string') content.filename = media.filename.slice(0, 255)
-  return { type, content }
-}
-
 function intParam(url, name, fallback, max) {
   const n = Number.parseInt(url.searchParams.get(name) ?? '', 10)
   if (!Number.isFinite(n) || n < 0) return fallback
@@ -68,6 +42,7 @@ function intParam(url, name, fallback, max) {
 // Hak yang dibutuhkan setiap rute /api. Rute yang tidak ada di sini ditolak (404).
 function apiScope(path) {
   if (path === '/api/status') return null // cukup kunci yang benar
+  if (path === '/api/audit') return null // diperiksa lagi: hanya kunci API_KEYS
   if (path === '/api/qr' || path === '/api/pairing-code' || path === '/api/logout') return 'session'
   if (path === '/api/messages' || path.startsWith('/api/messages/')) return 'send'
   if (path === '/api/inbound') return 'inbound'
@@ -88,19 +63,36 @@ export function createApp({ config, db, wa, queue, webhook, logger }) {
     }
 
     const lms = matchLms(path)
-    if (!lms && !path.startsWith('/api/')) throw new HttpError(404, 'tidak ditemukan')
+    const mcp = path === '/mcp'
+    if (!lms && !mcp && !path.startsWith('/api/')) throw new HttpError(404, 'tidak ditemukan')
 
     const auth = req.headers.authorization?.replace(/^Bearer\s+/i, '') || req.headers['x-api-key']
-    const { client, retryAfter } = authenticate(auth, clientIp(req))
+    const ip = clientIp(req)
+    const { client, retryAfter } = authenticate(auth, ip)
+    if (auth && !client) logger?.warn({ ip, path, blocked: !!retryAfter }, 'API key ditolak')
     if (retryAfter) throw new HttpError(429, 'terlalu banyak percobaan dengan API key yang salah, coba lagi nanti', { 'retry-after': String(retryAfter) })
     if (!client) throw new HttpError(401, 'API key tidak valid')
-    const scope = lms ? lmsScope(lms, method) : apiScope(path)
-    if (scope && !client.scopes.has(scope)) throw new HttpError(403, `API key ini tidak punya hak "${scope}"`)
+    const scope = lms ? lmsScope(lms, method) : mcp ? 'mcp' : apiScope(path)
     const { app } = client
+    if (scope && !client.scopes.has(scope)) {
+      const reason = `API key ini tidak punya hak "${scope}"`
+      if (method === 'POST' && (scope === 'send' || scope === 'mcp')) db.addAudit({ app, via: mcp ? 'mcp' : lms ? 'v1' : 'api', outcome: 'ditolak', reason })
+      throw new HttpError(403, reason)
+    }
+    const submit = (request) => submitMessage({ db, wa, queue, config }, { client, ...request })
+
+    if (mcp) {
+      const [status, data, headers] = await handleMcp({ req, method, client, db, wa, config, submit, readBody: () => readBody(req) })
+      if (data === null) {
+        res.writeHead(status, headers)
+        return res.end()
+      }
+      return send(res, status, data, { 'cache-control': 'no-store', ...headers })
+    }
 
     if (lms) {
       const [status, data] = await handleLms({
-        match: lms, method, wa, db, queue, config, app,
+        match: lms, method, wa, db, config, submit,
         readBody: () => readBody(req),
         fail: (code, message) => { throw new HttpError(code, message) },
       })
@@ -146,13 +138,7 @@ export function createApp({ config, db, wa, queue, webhook, logger }) {
 
     if (method === 'POST' && path === '/api/messages') {
       const body = await readBody(req)
-      const phone = normalizePhone(body.to, config.defaultCountryCode)
-      if (!phone) throw new HttpError(400, 'to (nomor tujuan) tidak valid')
-      const { type, content } = parseMessageBody(body)
-      if (db.isOptedOut(phone)) throw new HttpError(422, 'penerima sudah berhenti berlangganan (opt-out)')
-      const ref = typeof body.ref === 'string' && body.ref ? body.ref.slice(0, 128) : null
-      const { message, duplicate } = db.enqueue({ phone, type, content, ref, app })
-      if (!duplicate) queue.notify()
+      const { message, duplicate } = submit({ via: 'api', to: body.to, ref: body.ref, parse: () => parseMessageBody(body) })
       return send(res, duplicate ? 200 : 202, { message, duplicate })
     }
 
@@ -176,7 +162,22 @@ export function createApp({ config, db, wa, queue, webhook, logger }) {
     }
     if (msgMatch && method === 'DELETE') {
       if (!db.getMessage(msgMatch[1], app) || !db.cancel(msgMatch[1])) throw new HttpError(409, 'pesan tidak ada atau sudah tidak di antrean')
-      return send(res, 200, { message: db.getMessage(msgMatch[1]) })
+      const message = db.getMessage(msgMatch[1])
+      db.addAudit({ app, via: 'api', phone: message.to, type: message.type, outcome: 'dibatalkan', messageId: message.id })
+      return send(res, 200, { message })
+    }
+
+    if (method === 'GET' && path === '/api/audit') {
+      if (app !== null) throw new HttpError(403, 'catatan kiriman hanya untuk kunci API_KEYS')
+      const to = url.searchParams.get('to')
+      const entries = db.listAudit({
+        app: url.searchParams.get('app') || undefined,
+        phone: to ? normalizePhone(to, config.defaultCountryCode) ?? to : undefined,
+        outcome: url.searchParams.get('outcome') || undefined,
+        limit: intParam(url, 'limit', 100, 1000),
+        offset: intParam(url, 'offset', 0, 1e9),
+      })
+      return send(res, 200, { audit: entries }, { 'cache-control': 'no-store' })
     }
 
     if (method === 'GET' && path === '/api/inbound') {

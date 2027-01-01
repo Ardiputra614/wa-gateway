@@ -44,7 +44,24 @@ CREATE TABLE IF NOT EXISTS optouts (
   source TEXT NOT NULL,
   created_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS audit (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  at INTEGER NOT NULL,
+  app TEXT,
+  via TEXT NOT NULL,
+  phone TEXT,
+  type TEXT,
+  outcome TEXT NOT NULL,
+  reason TEXT,
+  message_id TEXT,
+  content TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_audit_time ON audit(at);
 `
+
+// Batas baris catatan, supaya kunci bocor yang terus ditolak tidak memenuhi disk.
+const AUDIT_MAX_ROWS = 100000
 
 // Pesan dari APP_KEYS menyimpan nama aplikasinya di kolom app (NULL untuk API_KEYS). Kolom
 // ref unik untuk seluruh tabel, jadi ref-nya diberi awalan nama aplikasi supaya dua
@@ -200,8 +217,10 @@ function createStore(db) {
     },
 
     nextDue(now = Date.now()) {
-      return rowToMessage(stmt(`SELECT * FROM messages WHERE status = 'queued' AND next_attempt_at <= ?
-                                ORDER BY next_attempt_at, created_at LIMIT 1`).get(now))
+      const row = stmt(`SELECT * FROM messages WHERE status = 'queued' AND next_attempt_at <= ?
+                        ORDER BY next_attempt_at, created_at LIMIT 1`).get(now)
+      // app ikut supaya antrean bisa memeriksa ulang batas aplikasinya sebelum mengirim.
+      return row ? { ...rowToMessage(row), app: row.app } : null
     },
 
     // Mengambil pesan secara atomik: hanya satu proses yang bisa mengubah 'queued' menjadi 'sending'.
@@ -286,6 +305,36 @@ function createStore(db) {
         ? stmt('SELECT * FROM inbound WHERE phone = ? ORDER BY received_at DESC LIMIT ? OFFSET ?').all(phone, limit, offset)
         : stmt('SELECT * FROM inbound ORDER BY received_at DESC LIMIT ? OFFSET ?').all(limit, offset)
       return rows.map((r) => ({ id: r.id, from: r.phone, jid: r.jid, type: r.type, text: r.text, receivedAt: new Date(r.received_at).toISOString() }))
+    },
+
+    // Pesan milik satu aplikasi sejak waktu tertentu, untuk jatah harian. Yang dibatalkan
+    // tidak dihitung karena tidak pernah terkirim.
+    countByApp(app, since) {
+      return stmt(`SELECT COUNT(*) AS n FROM messages WHERE app = ? AND created_at >= ? AND status != 'cancelled'`).get(app, since).n
+    },
+
+    addAudit({ app = null, via, phone = null, type = null, outcome, reason = null, messageId = null, content = null, at = Date.now() }) {
+      stmt('INSERT INTO audit (at, app, via, phone, type, outcome, reason, message_id, content) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(at, app, via, phone, type, outcome, reason, messageId, content ? JSON.stringify(content) : null)
+    },
+
+    listAudit({ app, phone, outcome, limit = 50, offset = 0 } = {}) {
+      const where = []
+      const args = []
+      if (app) { where.push('app = ?'); args.push(app) }
+      if (phone) { where.push('phone = ?'); args.push(phone) }
+      if (outcome) { where.push('outcome = ?'); args.push(outcome) }
+      const sql = `SELECT * FROM audit ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY id DESC LIMIT ? OFFSET ?`
+      return stmt(sql).all(...args, limit, offset).map((r) => ({
+        at: new Date(r.at).toISOString(), app: r.app, via: r.via, to: r.phone, type: r.type,
+        outcome: r.outcome, reason: r.reason, messageId: r.message_id, content: r.content ? JSON.parse(r.content) : null,
+      }))
+    },
+
+    cleanupAudit(olderThan, maxRows = AUDIT_MAX_ROWS) {
+      const a = olderThan ? stmt('DELETE FROM audit WHERE at < ?').run(olderThan).changes : 0
+      const b = stmt('DELETE FROM audit WHERE id <= (SELECT MAX(id) FROM audit) - ?').run(maxRows).changes
+      return a + b
     },
 
     // Hapus log lama. Pesan yang masih antre tidak ikut dihapus.

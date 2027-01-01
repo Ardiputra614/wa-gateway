@@ -29,6 +29,21 @@ export function createQueue({ db, wa, webhook, config, logger, now = () => Date.
     return null
   }
 
+  function record(msg, outcome, reason = null) {
+    db.addAudit({ app: msg.app, via: 'antrean', phone: msg.to, type: msg.type, outcome, reason, messageId: msg.id, at: now() })
+  }
+
+  // Batas diperiksa lagi saat mengirim, supaya kunci atau nomor yang sudah dicabut tidak
+  // tetap dikirim dari antrean.
+  function refusal(msg) {
+    if (db.isOptedOut(msg.to)) return 'penerima sudah berhenti berlangganan (opt-out)'
+    if (!msg.app) return null
+    if (!config.appKeys.some((a) => a.name === msg.app)) return 'kunci aplikasi pengirim sudah dicabut'
+    const allowed = config.appRecipients?.get(msg.app)
+    if (allowed && !allowed.has(msg.to)) return 'nomor tujuan tidak ada di daftar penerima yang disetujui'
+    return null
+  }
+
   // Memproses satu pesan. Mengembalikan apa yang terjadi supaya mudah dites.
   async function processOne() {
     const reason = blockedReason()
@@ -38,8 +53,10 @@ export function createQueue({ db, wa, webhook, config, logger, now = () => Date.
     const msg = db.nextDue(now())
     if (!msg) return { action: 'idle' }
 
-    if (db.isOptedOut(msg.to)) {
-      db.markFailed(msg.id, 'penerima sudah berhenti berlangganan (opt-out)', now())
+    const refused = refusal(msg)
+    if (refused) {
+      db.markFailed(msg.id, refused, now())
+      record(msg, 'gagal', refused)
       const failed = db.getMessage(msg.id)
       webhook.emit('message.status', statusPayload(failed))
       return { action: 'skipped', id: msg.id }
@@ -50,6 +67,7 @@ export function createQueue({ db, wa, webhook, config, logger, now = () => Date.
     try {
       const waMessageId = await wa.send(msg.to, msg.type, msg.content)
       db.markSent(msg.id, waMessageId, now())
+      record(msg, 'terkirim')
       const sent = db.getMessage(msg.id)
       webhook.emit('message.status', statusPayload(sent))
       logger?.info({ id: msg.id, to: msg.to }, 'pesan terkirim')
@@ -58,6 +76,7 @@ export function createQueue({ db, wa, webhook, config, logger, now = () => Date.
       const permanent = err instanceof PermanentError
       if (permanent || attempts >= config.maxAttempts) {
         db.markFailed(msg.id, err.message, now())
+        record(msg, 'gagal', err.message)
         webhook.emit('message.status', statusPayload(db.getMessage(msg.id)))
         logger?.warn({ id: msg.id, err: err.message }, 'pesan gagal')
         return { action: 'failed', id: msg.id }

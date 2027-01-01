@@ -69,11 +69,12 @@ server.listen(config.port, config.host, () => {
   logger.info({ host: config.host, port: config.port, dataDir: config.dataDir, node: process.versions.node }, 'WA Gateway berjalan')
 })
 
+const daysAgo = (days) => (days ? Date.now() - days * 24 * 60 * 60 * 1000 : 0)
 const cleanup = () => {
-  if (!config.logRetentionDays) return
   try {
-    const removed = db.cleanup(Date.now() - config.logRetentionDays * 24 * 60 * 60 * 1000)
-    if (removed) logger.info({ removed }, 'log lama dihapus')
+    const removed = config.logRetentionDays ? db.cleanup(daysAgo(config.logRetentionDays)) : 0
+    const audit = db.cleanupAudit(daysAgo(config.auditRetentionDays))
+    if (removed || audit) logger.info({ removed, audit }, 'log lama dihapus')
   } catch (err) {
     logger.error({ err: err.message }, 'gagal menghapus log lama')
   }
